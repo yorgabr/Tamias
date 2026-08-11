@@ -1,0 +1,24 @@
+{
+    "version": "1.0.0",
+    "description": "Enterprise GFS deduplicated backup, verify, and restore wrapper for Restic on Windows.",
+    "homepage": "https://github.com/yorgabr/Tamias",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/yorgabr/Tamias/archive/refs/tags/v1.0.0.zip",
+            "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+    },
+    "psmodule": {
+        "name": "Tamias"
+    },
+    "bin": "src/Public/Invoke-Tamias.ps1",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/yorgabr/Tamias/archive/refs/tags/v$version.zip"
+            }
+        }
+    }
+}
