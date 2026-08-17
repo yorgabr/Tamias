@@ -1,9 +1,9 @@
-<#
+﻿<#
     .SYNOPSIS
     Main CLI entrypoint for Tamias backup orchestration engine.
 
     .DESCRIPTION
-    Exposes high-level commands to initialize, perform incremental deduplicated backups, 
+    Exposes high-level commands to initialize, perform incremental deduplicated backups,
     run GFS retention cycles, verify repository integrity, and restore files from snapshots.
 
     .PARAMETER Action
@@ -13,7 +13,16 @@
     Target directory path or remote URL for the Restic repository.
 
     .PARAMETER Password
-    Encryption secret for unlocking the repository.
+    Encryption secret for unlocking the repository, as a SecureString. For interactive use:
+    -Password (Read-Host -AsSecureString -Prompt 'Repository password')
+
+    .PARAMETER PasswordFile
+    Path to a credential file created via:
+    Read-Host -AsSecureString | Export-Clixml -Path 'C:\path\to\repo.cred.xml'
+    Recommended for non-interactive/scheduled use. The file is encrypted with Windows DPAPI
+    and can only be decrypted by the same Windows user account on the same machine - it is
+    not a portable secret, which is the point: it can't be copied off the machine and used
+    elsewhere. Mutually exclusive with -Password.
 
     .PARAMETER Source
     Path(s) to include in backup operation.
@@ -39,23 +48,37 @@
     .PARAMETER Version
     Displays current Semantic Version of Tamias.
 
-    .EXAMPLE
-    tamias backup -Repository "D:\BackupRepo" -Password "Secret123" -Source "C:\Users\Public\Documents"
+    .PARAMETER Help
+    Displays cmdlet detailed documentation.
+
+    .PARAMETER Force
+    Bypasses the confirmation prompt for destructive actions (gfs-prune, restore).
 
     .EXAMPLE
-    tamias gfs-prune -Repository "D:\BackupRepo" -Password "Secret123" -KeepDaily 7 -KeepWeekly 4 -KeepMonthly 12 -KeepYearly 2
+    $securePass = Read-Host -AsSecureString -Prompt 'Repository password'
+    tamias backup -Repository "D:\BackupRepo" -Password $securePass -Source "C:\Users\Public\Documents"
 
     .EXAMPLE
-    tamias restore -Repository "D:\BackupRepo" -Password "Secret123" -Target "C:\RestoredData" -SnapshotId "latest"
+    # Non-interactive / scheduled task usage: create the credential file once...
+    Read-Host -AsSecureString -Prompt 'Repository password' | Export-Clixml -Path "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
+    # ...then reference it in unattended runs (decryptable only by this Windows user on this machine):
+    tamias gfs-prune -Repository "D:\BackupRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" -KeepDaily 7 -KeepWeekly 4 -KeepMonthly 12 -KeepYearly 2 -Force
+
+    .EXAMPLE
+    tamias restore -Repository "D:\BackupRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" -Target "C:\RestoredData" -SnapshotId "latest" -Force
+
+    .EXAMPLE
+    tamias -Help
 #>
 function Get-TamiasVersion {
     [CmdletBinding()]
     param()
-    return '1.0.0'
+    # Kept in sync with ModuleVersion in Tamias.psd1 - update both together
+    return '1.1.0'
 }
 
 function Invoke-Tamias {
-    [CmdletBinding(DefaultParameterSetName = 'ActionSet')]
+    [CmdletBinding(DefaultParameterSetName = 'ActionSet', SupportsShouldProcess = $true, ConfirmImpact = 'High')]
     [Alias('tamias')]
     param(
         [Parameter(Position = 0, Mandatory = $true, ParameterSetName = 'ActionSet')]
@@ -66,7 +89,10 @@ function Invoke-Tamias {
         [string]$Repository,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
-        [string]$Password,
+        [System.Security.SecureString]$Password,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [string]$PasswordFile,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [string[]]$Source,
@@ -89,10 +115,15 @@ function Invoke-Tamias {
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [int]$KeepYearly = 1,
 
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [switch]$Force,
+
         [Parameter(Mandatory = $true, ParameterSetName = 'VersionSet')]
         [switch]$Version,
 
-        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        # Help lives in its own parameter set: it must be usable stand-alone (e.g. `tamias -Help`)
+        # without also having to satisfy the Mandatory -Action of ActionSet
+        [Parameter(Mandatory = $true, ParameterSetName = 'HelpSet')]
         [switch]$Help
     )
 
@@ -100,38 +131,86 @@ function Invoke-Tamias {
         return Get-TamiasVersion
     }
 
-    if ($Help) {
+    if ($PSCmdlet.ParameterSetName -eq 'HelpSet') {
         Get-Help -Name 'Invoke-Tamias' -Detailed
         return
     }
 
+    # Every action below operates against a repository, so validate this once up front
+    # instead of duplicating (or forgetting to duplicate) the check per-action
+    if (-not $Repository) {
+        throw 'Parameter -Repository is required for all actions.'
+    }
+
+    if ($Password -and $PasswordFile) {
+        throw 'Parameters -Password and -PasswordFile are mutually exclusive; provide only one.'
+    }
+
     # Setup environment variables map to avoid leaking passwords over CLI process arguments
     $envMap = @{}
-    if ($Repository) { $envMap['RESTIC_REPOSITORY'] = $Repository }
-    if ($Password)   { $envMap['RESTIC_PASSWORD']   = $Password }
+    $envMap['RESTIC_REPOSITORY'] = $Repository
+
+    # Resolve the effective secure password from whichever source was provided, then convert
+    # to plain text only transiently, at the last moment it's actually needed (child process
+    # environment variables are inherently plain text - there is no way around that once
+    # handed to Process.StartInfo - but we avoid holding it as plain text anywhere else)
+    $resolvedSecurePassword = $null
+    if ($Password) {
+        $resolvedSecurePassword = $Password
+    } elseif ($PasswordFile) {
+        if (-not (Test-Path -Path $PasswordFile)) {
+            throw "PasswordFile '$PasswordFile' was not found. Create one with: Read-Host -AsSecureString | Export-Clixml -Path '$PasswordFile'"
+        }
+        $imported = Import-Clixml -Path $PasswordFile
+        if ($imported -isnot [System.Security.SecureString]) {
+            throw "PasswordFile '$PasswordFile' did not contain a SecureString. Create one with: Read-Host -AsSecureString | Export-Clixml -Path '$PasswordFile'"
+        }
+        $resolvedSecurePassword = $imported
+    }
+
+    if ($resolvedSecurePassword) {
+        $envMap['RESTIC_PASSWORD'] = ConvertFrom-SecureStringToPlain -SecureValue $resolvedSecurePassword
+    }
+
+    $result = $null
 
     switch ($Action) {
         'init' {
             Write-Host "[Tamias] Initializing repository at '$Repository'..." -ForegroundColor Cyan
-            $exitCode = Invoke-ResticProcess -Arguments @('init') -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments @('init') -Environment $envMap
         }
         'backup' {
             if (-not $Source) { throw 'Parameter -Source is required for backup operations.' }
             $cliArgs = @('backup') + $Source
             Write-Host "[Tamias] Executing deduplicated incremental backup for: $($Source -join ', ')..." -ForegroundColor Cyan
-            $exitCode = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
         }
         'verify' {
             Write-Host "[Tamias] Verifying repository structural and data integrity..." -ForegroundColor Cyan
-            $exitCode = Invoke-ResticProcess -Arguments @('check', '--read-data-subset=1/10') -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments @('check', '--read-data-subset=1/10') -Environment $envMap
         }
         'restore' {
             if (-not $Target) { throw 'Parameter -Target is required for restore operations.' }
+
+            # Restore overwrites files at -Target; require explicit confirmation unless
+            # -Force or -Confirm:$false was passed
+            if (-not ($Force -or $PSCmdlet.ShouldProcess("$Target (snapshot '$SnapshotId')", 'Restore (may overwrite existing files)'))) {
+                Write-Host "[Tamias] Restore cancelled." -ForegroundColor Yellow
+                return
+            }
+
             Write-Host "[Tamias] Restoring snapshot '$SnapshotId' to target location '$Target'..." -ForegroundColor Cyan
             $cliArgs = @('restore', $SnapshotId, '--target', $Target)
-            $exitCode = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
         }
         'gfs-prune' {
+            # Prune permanently deletes data outside the retention window; require explicit
+            # confirmation unless -Force or -Confirm:$false was passed
+            if (-not ($Force -or $PSCmdlet.ShouldProcess($Repository, "Prune snapshots outside retention window (keep-daily=$KeepDaily, keep-weekly=$KeepWeekly, keep-monthly=$KeepMonthly, keep-yearly=$KeepYearly)"))) {
+                Write-Host "[Tamias] Prune cancelled." -ForegroundColor Yellow
+                return
+            }
+
             Write-Host "[Tamias] Executing Grandfather-Father-Son (GFS) retention prune cycle..." -ForegroundColor Cyan
             $cliArgs = @(
                 'forget',
@@ -141,14 +220,28 @@ function Invoke-Tamias {
                 '--keep-yearly', $KeepYearly.ToString(),
                 '--prune'
             )
-            $exitCode = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
         }
         'snapshots' {
-            $exitCode = Invoke-ResticProcess -Arguments @('snapshots') -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments @('snapshots') -Environment $envMap
+        }
+        default {
+            # Defensive guard: ValidateSet already restricts $Action, but if a new action is
+            # ever added to the ValidateSet without a matching case here, fail loudly instead
+            # of silently leaving $result (and therefore $exitCode) undefined
+            throw "[Tamias] Action '$Action' is recognized but has no implementation."
         }
     }
 
-    if ($exitCode -ne 0) {
-        Write-Error "[Tamias] Action '$Action' failed with exit code $exitCode."
+    if ($null -eq $result) {
+        # Reached only if a case above returned without assigning $result (shouldn't happen
+        # given the switch above, but guards against silent $null-based false negatives)
+        return
     }
+
+    if ($result.ExitCode -ne 0) {
+        Write-Error "[Tamias] Action '$Action' failed with exit code $($result.ExitCode)."
+    }
+
+    return $result
 }

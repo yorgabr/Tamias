@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Root script module loading private and public sub-routines.
 #>
@@ -18,5 +18,5 @@ foreach ($script in $publicScripts) {
 # Register command completion logic into the current host environment
 Register-TamiasArgumentCompleter
 
-Set-Alias -Name 'tamias' -Value 'Invoke-Tamias' -Scope Option -Option AllScope
+Set-Alias -Name 'tamias' -Value 'Invoke-Tamias'
 Export-ModuleMember -Function 'Invoke-Tamias', 'Get-TamiasVersion' -Alias 'tamias'

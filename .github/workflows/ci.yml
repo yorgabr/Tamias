@@ -1,0 +1,77 @@
+name: CI
+
+"on":
+  push:
+    branches:
+      - main
+      - 'feature/**'
+      - 'bugfix/**'
+      - 'hotfix/**'
+      - 'release/**'
+      - 'chore/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+# Cancel superseded runs on the same branch/PR so pushing a fixup commit doesn't
+# leave a stale run occupying a runner
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Analyze & Test (PowerShell 5.1)
+    runs-on: windows-latest
+
+    # Tamias is intentionally PowerShell 5.1-only (see CONTRIBUTING.md); run every
+    # step under Windows PowerShell (powershell.exe), not PowerShell 7+ (pwsh.exe),
+    # which is the default shell on GitHub's windows-latest runners
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Report PowerShell version in use
+        run: |
+          Write-Host "PSVersion: $($PSVersionTable.PSVersion)"
+          Write-Host "PSEdition: $($PSVersionTable.PSEdition)"
+
+      - name: Determine CurrentUser PowerShell modules path
+        run: |
+          $modulesPath = Join-Path -Path $env:USERPROFILE -ChildPath 'Documents\WindowsPowerShell\Modules'
+          Add-Content -Path $env:GITHUB_ENV -Value "PS_MODULES_PATH=$modulesPath"
+
+      - name: Cache CurrentUser PowerShell modules
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PS_MODULES_PATH }}
+          key: ${{ runner.os }}-psmodules-${{ hashFiles('tools/Initialize-DevEnvironment.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-psmodules-
+
+      - name: Bootstrap NuGet provider
+        run: |
+          # windows-latest usually ships this already, but Install-Module fails hard
+          # without it on a cold runner image, so make the dependency explicit
+          Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Force -Scope CurrentUser | Out-Null
+
+      - name: Install dev dependencies (Pester, PSScriptAnalyzer, Invoke-Build)
+        run: .\tools\Initialize-DevEnvironment.ps1
+
+      - name: Run Invoke-Build (Analyze + Test)
+        run: |
+          Import-Module InvokeBuild -Force
+          Invoke-Build -File .\tamias.build.ps1
+
+      - name: Publish Pester test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pester-results
+          path: output/TestResults.xml
+          if-no-files-found: warn

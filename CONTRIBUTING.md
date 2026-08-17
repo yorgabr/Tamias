@@ -10,7 +10,7 @@ Tamias does **not require administrator privileges** for local development.
 
 1. **Clone the repository:**
    ```powershell
-   git clone [https://github.com/yorgabr/Tamias.git](https://github.com/yorgabr/Tamias.git)
+   git clone https://github.com/yorgabr/Tamias.git
    cd Tamias
    ```
 

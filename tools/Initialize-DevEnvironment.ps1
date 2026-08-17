@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Bootstraps current-user development dependencies (Pester, PSScriptAnalyzer, Invoke-Build).
 #>
@@ -11,8 +11,8 @@ param()
 # Scope module repository installs strictly to CurrentUser to bypass admin privilege requirements
 Set-PSRepository -Name 'PSGallery' -InstallationPolicy Trusted
 
-$modules = @('Pester', 'PSScriptAnalyzer', 'Invoke-Build')
-foreach ($mod in$modules) {
+$modules = @('Pester', 'PSScriptAnalyzer', 'InvokeBuild')
+foreach ($mod in $modules) {
     if (-not (Get-Module -ListAvailable -Name $mod)) {
         Write-Host "Installing dev dependency '$mod' to CurrentUser scope..." -ForegroundColor Cyan
         Install-Module -Name $mod -Scope CurrentUser -Force -AllowClobber

@@ -1,1 +1,28 @@
-﻿*.tmp
+# Invoke-Build output (tamias.build.ps1: Stage task's module package, Test task's
+# TestResults.xml). Regenerated on every build - never something to commit.
+/output/
+
+# Defense in depth: the documented -PasswordFile workflow (README.md) writes these to
+# $env:LOCALAPPDATA, outside the repo - but if one ever ends up here by accident, never
+# let it be committed. DPAPI-encryption ties it to one Windows user/machine, so it's
+# useless anywhere else anyway, but it still shouldn't sit in git history.
+*.cred.xml
+*.clixml
+
+# Local scratch Restic repositories some contributors may create for manual testing
+# against a real (non-mocked) repository during development
+.restic-test/
+*.restic-test/
+
+# Windows filesystem cruft
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# Emacs backup/autosave/lock files
+*~
+\#*\#
+.\#*
+
+# Notepad++ backup files (if "Enable session snapshot and periodic backup" is on)
+*.bak

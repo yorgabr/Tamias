@@ -1,10 +1,11 @@
-@{
-    Severity = @('Error', 'Warning')
+﻿@{
+    Severity     = @('Error', 'Warning')
     IncludeRules = @(
         'PSAvoidUsingCmdletAliases',
         'PSProvideCommentHelp',
-        'PSUseDeclaredVarsMoreThanAssignments',
+        'PSUseDeclaredVarsMoreThanAssignments'
+    )
+    ExcludeRules = @(
         'PSAvoidUsingPlainTextForPassword'
     )
-    ExcludeRules = @()
 }

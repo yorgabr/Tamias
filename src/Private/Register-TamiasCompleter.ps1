@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Registers dynamic tab-completion for the tamias command and its alias.
 #>
@@ -10,7 +10,7 @@ function Register-TamiasArgumentCompleter {
         param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
 
         $subCommands = @('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots')
-        $switches = @('-Repository', '-Password', '-Source', '-Target', '-SnapshotId', '-KeepDaily', '-KeepWeekly', '-KeepMonthly', '-KeepYearly', '-Version', '-Help')
+        $switches = @('-Repository', '-Password', '-Source', '-Target', '-SnapshotId', '-KeepDaily', '-KeepWeekly', '-KeepMonthly', '-KeepYearly', '-Version', '-Help', '-Force')
 
         # Evaluate token positions to determine context-sensitive completions
         $elements = $commandAst.CommandElements
