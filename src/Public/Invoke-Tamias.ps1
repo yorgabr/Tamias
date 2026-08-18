@@ -74,7 +74,7 @@ function Get-TamiasVersion {
     [CmdletBinding()]
     param()
     # Kept in sync with ModuleVersion in Tamias.psd1 - update both together
-    return '1.3.0'
+    return '1.3.1'
 }
 
 function Invoke-Tamias {
