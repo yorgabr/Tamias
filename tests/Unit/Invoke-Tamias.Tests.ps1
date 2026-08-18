@@ -1,4 +1,4 @@
-﻿<#
+<#
     .SYNOPSIS
     Unit testing specification suite for Tamias using Pester 5+.
 #>
@@ -18,9 +18,16 @@ BeforeAll {
 Describe 'Tamias Module Core Test Suite' {
 
     Context 'Version Verification' {
-        It 'Returns valid Semantic Version string on -Version invocation' {
+        It 'Returns the same version declared in the module manifest' {
+            # Deliberately not a hardcoded version string: hardcoding would break this test
+            # on every legitimate release bump. Instead this guards the invariant that
+            # matters - Get-TamiasVersion and Tamias.psd1's ModuleVersion must never drift
+            # apart, regardless of what the current version actually is.
+            $manifestPath = Join-Path -Path $PSScriptRoot -ChildPath '../../src/Tamias.psd1'
+            $expectedVersion = (Import-PowerShellDataFile -Path $manifestPath).ModuleVersion
+
             $versionOutput = Invoke-Tamias -Version
-            $versionOutput | Should -Be '1.1.0'
+            $versionOutput | Should -Be $expectedVersion
         }
     }
 
