@@ -1,6 +1,5 @@
-<p align="center"><img src="https://img.shields.io/github/actions/workflow/status/yorgabr/Tamias/ci.yml?branch=main&style=flat-square&logo=github" alt="CI Status"></p>
-
 <p align="center">
+  <img src="https://img.shields.io/github/actions/workflow/status/yorgabr/Tamias/ci.yml?branch=main&style=flat-square&logo=github" alt="CI Status">
   <a href="https://www.powershellgallery.com/packages/Tamias"><img src="https://img.shields.io/powershellgallery/v/Tamias?style=flat-square&logo=powershell" alt="PSGallery Version"></a>
   <a href="https://github.com/yorgabr/Tamias/blob/main/LICENSE"><img src="https://img.shields.io/github/license/yorgabr/Tamias?style=flat-square" alt="License"></a>
   <a href="https://github.com/pester/Pester"><img src="https://img.shields.io/badge/tested%20with-Pester%205%2B-blue?style=flat-square" alt="Pester"></a>
@@ -9,11 +8,11 @@
 <h1 align="center">Tamias</h1>
 
 <p align="center">
-  <strong>Enterprise-Grade, Deduplicated GFS Backup &amp; Restore Engine for Windows Restricted Environments</strong>
+  <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/f4/Tamias_striatus_CT.jpg/960px-Tamias_striatus_CT.jpg" alt="Tamias Banner" width="700" style="border-radius: 8px;">
 </p>
 
 <p align="center">
-  <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/f4/Tamias_striatus_CT.jpg/960px-Tamias_striatus_CT.jpg" alt="Tamias Banner" width="700" style="border-radius: 8px;">
+  <strong>Enterprise-Grade, Deduplicated GFS Backup &amp; Restore Engine for Windows Restricted Environments</strong>
 </p>
 
 ## At a glance...
@@ -24,7 +23,6 @@ By leveraging **Restic** as its underlying storage driver, Tamias provides encry
 
 ## Table of Contents
 
-- [At a glance...](#at-a-glance)
 - [Use Cases](#use-cases)
   - [Protect Personal Documents and Work Projects](#protect-personal-documents-and-work-projects)
   - [Automate Backups with Scheduled Tasks](#automate-backups-with-scheduled-tasks)
