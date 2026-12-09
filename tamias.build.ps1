@@ -48,3 +48,21 @@ task Stage Clean, Test, {
     $null = New-Item -Path $outputDir -ItemType Directory -Force
     Copy-Item -Path (Join-Path -Path $BuildRoot -ChildPath 'src/*') -Destination $outputDir -Recurse -Force
 }
+
+task Install Stage, {
+    Write-Host "[Build] Installing Tamias for the current user..." -ForegroundColor Yellow
+    $userModulePath = ($env:PSModulePath -split [IO.Path]::PathSeparator | Select-Object -First 1)
+    if ([string]::IsNullOrWhiteSpace($userModulePath)) {
+        throw 'Could not determine the current user module path from PSModulePath.'
+    }
+
+    $installPath = Join-Path -Path $userModulePath -ChildPath 'Tamias'
+    $stagedModulePath = Join-Path -Path $BuildRoot -ChildPath 'output/Tamias'
+
+    if (Test-Path -Path $installPath) {
+        Remove-Item -Path $installPath -Recurse -Force
+    }
+    $null = New-Item -Path $userModulePath -ItemType Directory -Force
+    Copy-Item -Path $stagedModulePath -Destination $userModulePath -Recurse -Force
+    Write-Host "[Build] Tamias installed to $installPath" -ForegroundColor Green
+}
