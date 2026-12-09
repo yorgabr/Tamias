@@ -1,29 +1,50 @@
-<p align="center">
-  <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/f4/Tamias_striatus_CT.jpg/960px-Tamias_striatus_CT.jpg" alt="Tamias Banner" width="700" style="border-radius: 8px;">
-</p>
-
-<h1 align="center">Tamias</h1>
+<p align="center"><img src="https://img.shields.io/github/actions/workflow/status/yorgabr/Tamias/ci.yml?branch=main&style=flat-square&logo=github" alt="CI Status"></p>
 
 <p align="center">
-  <strong>Enterprise-Grade, Deduplicated GFS Backup & Restore Engine for Windows Restricted Environments</strong>
-</p>
-
-<p align="center">
-  <a href="https://github.com/yorgabr/Tamias/actions"><img src="https://img.shields.io/github/actions/workflow/status/yorgabr/Tamias/ci.yml?branch=main&style=flat-square&logo=github" alt="CI Status"></a>
   <a href="https://www.powershellgallery.com/packages/Tamias"><img src="https://img.shields.io/powershellgallery/v/Tamias?style=flat-square&logo=powershell" alt="PSGallery Version"></a>
   <a href="https://github.com/yorgabr/Tamias/blob/main/LICENSE"><img src="https://img.shields.io/github/license/yorgabr/Tamias?style=flat-square" alt="License"></a>
   <a href="https://github.com/pester/Pester"><img src="https://img.shields.io/badge/tested%20with-Pester%205%2B-blue?style=flat-square" alt="Pester"></a>
 </p>
 
----
+<h1 align="center">Tamias</h1>
 
-## Executive Summary
+<p align="center">
+  <strong>Enterprise-Grade, Deduplicated GFS Backup &amp; Restore Engine for Windows Restricted Environments</strong>
+</p>
+
+<p align="center">
+  <img src="https://upload.wikimedia.org/wikipedia/commons/thumb/f/f4/Tamias_striatus_CT.jpg/960px-Tamias_striatus_CT.jpg" alt="Tamias Banner" width="700" style="border-radius: 8px;">
+</p>
+
+## At a glance...
 
 **Tamias** (*tam-ee-as*, Greek for *steward* or *storekeeper*, named after the chipmunk genus known for storing provisions) is an open-source backup orchestration system built natively for **PowerShell 5.1 and Windows** environments where elevated permissions may not be available.
 
 By leveraging **Restic** as its underlying storage driver, Tamias provides encrypted, content-addressable, chunk-level deduplicated backups with native support for **Grandfather-Father-Son (GFS)** retention. It is designed to run under an ordinary Windows user account and exposes a concise command-line interface for automation, scheduled jobs, and interactive administration.
 
----
+## Table of Contents
+
+- [At a glance...](#at-a-glance)
+- [Use Cases](#use-cases)
+  - [Protect Personal Documents and Work Projects](#protect-personal-documents-and-work-projects)
+  - [Automate Backups with Scheduled Tasks](#automate-backups-with-scheduled-tasks)
+  - [Apply a GFS Retention Policy](#apply-a-gfs-retention-policy)
+  - [Recover Data after Deletion or Failure](#recover-data-after-deletion-or-failure)
+  - [Periodically Verify Repository Integrity](#periodically-verify-repository-integrity)
+  - [Operate on Machines without Administrative Privileges](#operate-on-machines-without-administrative-privileges)
+- [Architecture & Key Features](#architecture--key-features)
+- [Installation Guide](#installation-guide)
+  - [Option A: PowerShell Gallery (Recommended)](#option-a-powershell-gallery-recommended)
+  - [Option B: Scoop Package Manager](#option-b-scoop-package-manager)
+  - [Option C: Winget Package Manager](#option-c-winget-package-manager)
+- [CLI Quickstart & Subcommands](#cli-quickstart--subcommands)
+  - [1. Initialize Repository](#1-initialize-repository)
+  - [2. Perform Incremental Backup](#2-perform-incremental-backup)
+  - [3. Run GFS Retention Maintenance](#3-run-gfs-retention-maintenance)
+  - [4. Verify Repository Data Integrity](#4-verify-repository-data-integrity)
+  - [5. Granular Restoration](#5-granular-restoration)
+- [Developer Environment & Building](#developer-environment--building)
+- [License & Author](#license--author)
 
 ## Use Cases
 
@@ -102,7 +123,7 @@ tamias restore `
   -SnapshotId "latest"
 ```
 
-To recover a specific version, replace `latest` with a snapshot ID returned by `snapshots`. Restores are confirmed before existing files can be overwritten; use `-Force` only for validated automated recovery workflows.
+To recover a specific version, replace `latest` with a snapshot ID returned by `snapshots`. Restores are confirmed before existing files can be overwritten; use `-Force` only for valid automated recovery workflows.
 
 ### Periodically Verify Repository Integrity
 
@@ -126,37 +147,14 @@ Tamias first searches for an existing `restic.exe` installation in `PATH`. If no
 
 The downloaded archive is verified with SHA256 before extraction. This keeps the module and executable in locations writable by the current user, without opening the PowerShell session as administrator.
 
----
-
-## Table of Contents
-
-- [Use Cases](#use-cases)
-- [Architecture & Key Features](#architecture--key-features)
-- [Installation Guide](#installation-guide)
-  - [Option A: PowerShell Gallery (Recommended)](#option-a-powershell-gallery-recommended)
-  - [Option B: Scoop Package Manager](#option-b-scoop-package-manager)
-  - [Option C: Winget Package Manager](#option-c-winget-package-manager)
-- [CLI Quickstart & Subcommands](#cli-quickstart--subcommands)
-  - [1. Initialize Repository](#1-initialize-repository)
-  - [2. Perform Incremental Backup](#2-perform-incremental-backup)
-  - [3. Run GFS Retention Maintenance](#3-run-gfs-retention-maintenance)
-  - [4. Verify Repository Data Integrity](#4-verify-repository-data-integrity)
-  - [5. Granular Restoration](#5-granular-restoration)
-- [Developer Environment & Building](#developer-environment--building)
-- [License & Author](#license--author)
-
----
-
 ## Architecture & Key Features
 
-* **Non-Admin Operational Scope:** Executes in a standard user context (`CurrentUser`). Locates or downloads Restic to `%LOCALAPPDATA%\Tamias\bin` and verifies downloads with a pinned SHA256 checksum.
-* **Content-Addressable Deduplication:** Uses Restic's variable-size chunk deduplication so identical blocks across files or snapshots consume no additional storage.
-* **GFS Retention Engine:** Automates pruning with `--keep-daily`, `--keep-weekly`, `--keep-monthly`, and `--keep-yearly`. Destructive operations require confirmation unless `-Force` or `-Confirm:$false` is supplied.
-* **Idempotency & Auto-Healing:** Detects stale or conflicting repository locks through stable Restic error messages and automatically attempts to unlock the repository.
-* **Native Tab Completion:** Registers dynamic completers for both `Invoke-Tamias` and the `tamias` alias.
-* **Secure Credential Handling:** Supports `SecureString` input and machine/user-bound DPAPI credential files (`-PasswordFile`) while forwarding secrets to Restic through environment variables instead of command-line arguments.
-
----
+- **Non-Admin Operational Scope:** Executes in a standard user context (`CurrentUser`). Locates or downloads Restic to `%LOCALAPPDATA%\Tamias\bin` and verifies downloads with a pinned SHA256 checksum.
+- **Content-Addressable Deduplication:** Uses Restic's variable-size chunk deduplication so identical blocks across files or snapshots consume no additional storage.
+- **GFS Retention Engine:** Automates pruning with `--keep-daily`, `--keep-weekly`, `--keep-monthly`, and `--keep-yearly`. Destructive operations require confirmation unless `-Force` or `-Confirm:$false` is supplied.
+- **Idempotency & Auto-Healing:** Detects stale or conflicting repository locks through stable Restic error messages and attempts to unlock the repository.
+- **Native Tab Completion:** Registers dynamic completers for both `Invoke-Tamias` and the `tamias` alias.
+- **Secure Credential Handling:** Supports `SecureString` input and machine/user-bound DPAPI credential files (`-PasswordFile`) while forwarding secrets to Restic through environment variables rather than command-line arguments.
 
 ## Installation Guide
 
@@ -178,8 +176,6 @@ scoop install tamias
 ```cmd
 winget install yorgabr.Tamias
 ```
-
----
 
 ## CLI Quickstart & Subcommands
 
@@ -227,8 +223,6 @@ tamias restore -Repository "D:\Backups\CorporateRepo" -PasswordFile "$env:LOCALA
 
 > `gfs-prune` permanently deletes data outside the retention window, and `restore` may overwrite existing files at `-Target`; both operations prompt for confirmation unless `-Force` is passed.
 
----
-
 ## Developer Environment & Building
 
 To bootstrap dependencies, execute tests, and run static code analysis:
@@ -247,10 +241,8 @@ Invoke-Build -File .\tamias.build.ps1
 
 The default Invoke-Build task runs PSScriptAnalyzer and the Pester unit suite. Test output is written to `output/TestResults.xml` in NUnit XML format.
 
----
-
 ## License & Author
 
-* **Author:** Yorga Babuscan ([yorgabr](https://github.com/yorgabr))
-* **Email:** [yorgabr@gmail.com](mailto:yorgabr@gmail.com)
-* **License:** MIT License
+- **Author:** Yorga Babuscan ([yorgabr](https://github.com/yorgabr))
+- **Email:** [yorgabr@gmail.com](mailto:yorgabr@gmail.com)
+- **License:** MIT License
