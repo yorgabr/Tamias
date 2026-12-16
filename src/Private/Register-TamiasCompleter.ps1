@@ -9,10 +9,9 @@ function Register-TamiasArgumentCompleter {
     $scriptBlock = {
         param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
 
-        $subCommands = @('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots')
-        $switches = @('-Repository', '-Password', '-Source', '-Target', '-SnapshotId', '-KeepDaily', '-KeepWeekly', '-KeepMonthly', '-KeepYearly', '-Version', '-Help', '-Force')
+        $subCommands = @('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove')
+        $switches = @('-Repository', '-Password', '-NewPassword', '-PasswordFile', '-Source', '-Target', '-SnapshotId', '-KeepDaily', '-KeepWeekly', '-KeepMonthly', '-KeepYearly', '-Version', '-Help', '-Force')
 
-        # Evaluate token positions to determine context-sensitive completions
         $elements = $commandAst.CommandElements
         if ($elements.Count -eq 2 -and $wordToComplete -ne '') {
             $subCommands | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {

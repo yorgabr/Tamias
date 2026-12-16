@@ -3,7 +3,6 @@
     Invoke-Build orchestration file handling linting, testing, module packaging, and artifacts build.
 #>
 
-# Tarefa padrão que dispara a suíte inteira
 task Default Test
 
 task Clean {
@@ -16,7 +15,11 @@ task Clean {
 task Analyze {
     Write-Host "[Build] Running PSScriptAnalyzer static analysis..." -ForegroundColor Yellow
     $settings = Join-Path -Path $BuildRoot -ChildPath 'tests/PSScriptAnalyzer.Settings.psd1'
-    $results = Invoke-ScriptAnalyzer -Path (Join-Path -Path $BuildRoot -ChildPath 'src') -Settings $settings -Recurse
+    # tools/ is analyzed too: it holds release-critical scripts (version bump/tagging) that the
+    # test suite never executes, so static analysis is their only automated safety net
+    $results = foreach ($folder in @('src', 'tools')) {
+        Invoke-ScriptAnalyzer -Path (Join-Path -Path $BuildRoot -ChildPath $folder) -Settings $settings -Recurse
+    }
     if ($results) {
         $results | Format-Table -AutoSize
         throw 'Static analysis failed with rule violations.'
@@ -34,7 +37,7 @@ task Test Analyze, {
     $pesterConfig.Run.Exit = $true
 
     # Emit a machine-readable results file so CI (or any other consumer) has something to
-    # publish/parse beyond the console transcript
+    # publish/parse beyond the console transcript.
     $pesterConfig.TestResult.Enabled = $true
     $pesterConfig.TestResult.OutputFormat = 'NUnitXml'
     $pesterConfig.TestResult.OutputPath = Join-Path -Path $outputDir -ChildPath 'TestResults.xml'

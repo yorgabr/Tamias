@@ -11,13 +11,13 @@
     Copyright            = '(c) 2026 Yorga Babuscan. All rights reserved.'
     Description          = 'Enterprise GFS deduplicated backup, verify, and restore wrapper for Restic on Windows without admin requirements.'
     PowerShellVersion    = '5.1'
-    FunctionsToExport    = @('Invoke-Tamias', 'Get-TamiasVersion')
+    FunctionsToExport    = @('Invoke-Tamias', 'Get-TamiasVersion', 'New-Tamias')
     CmdletsToExport      = @()
     VariablesToExport    = @()
     AliasesToExport      = @('tamias')
     PrivateData          = @{
         PSData = @{
-            Tags       = @('backup', 'restic', 'gfs', 'deduplication', 'windows', 'powershell')
+            Tags       = @('backup', 'restic', 'gfs', 'deduplication', 'windows', 'powershell', 'dpapi')
             LicenseUri = 'https://github.com/yorgabr/Tamias/blob/main/LICENSE'
             ProjectUri = 'https://github.com/yorgabr/Tamias'
         }

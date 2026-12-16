@@ -1,28 +1,51 @@
 ﻿<#
     .SYNOPSIS
-    Main CLI entrypoint for Tamias backup orchestration engine.
+    Returns the current Semantic Version of Tamias directly from the module manifest.
 
     .DESCRIPTION
-    Exposes high-level commands to initialize, perform incremental deduplicated backups,
-    run GFS retention cycles, verify repository integrity, and restore files from snapshots.
+    Reads ModuleVersion from Tamias.psd1 via Import-PowerShellDataFile so the manifest
+    remains the single source of truth for versioning.
+
+    .OUTPUTS
+    [System.String] Current Semantic Version (e.g. '1.3.1').
+#>
+function Get-TamiasVersion {
+    [CmdletBinding()]
+    param()
+
+    $moduleRoot = Split-Path -Parent $PSScriptRoot
+    $manifestPath = Join-Path -Path $moduleRoot -ChildPath 'Tamias.psd1'
+    $manifestData = Import-PowerShellDataFile -Path $manifestPath
+    return [string]$manifestData.ModuleVersion
+}
+
+<#
+    .SYNOPSIS
+    Main CLI entrypoint for Tamias backup orchestration engine and DPAPI credential management.
+
+    .DESCRIPTION
+    Exposes high-level commands to manage Windows DPAPI-encrypted credential files
+    (cred-save, cred-test, cred-rotate, cred-remove) and execute Restic operations
+    (init, backup, verify, restore, gfs-prune, snapshots).
 
     .PARAMETER Action
-    The operational command: init, backup, verify, restore, gfs-prune, snapshots.
+    The operational command: init, backup, verify, restore, gfs-prune, snapshots,
+    cred-save, cred-test, cred-rotate, cred-remove.
 
     .PARAMETER Repository
-    Target directory path or remote URL for the Restic repository.
+    Target directory path or remote URL for the Restic repository. Required for all repository
+    operations and cred-rotate.
 
     .PARAMETER Password
-    Encryption secret for unlocking the repository, as a SecureString. For interactive use:
-    -Password (Read-Host -AsSecureString -Prompt 'Repository password')
+    Encryption secret for unlocking the repository or saving a DPAPI credential file, as a SecureString.
+
+    .PARAMETER NewPassword
+    New encryption secret as a SecureString when rotating credentials with cred-rotate.
 
     .PARAMETER PasswordFile
-    Path to a credential file created via:
-    Read-Host -AsSecureString | Export-Clixml -Path 'C:\path\to\repo.cred.xml'
-    Recommended for non-interactive/scheduled use. The file is encrypted with Windows DPAPI
-    and can only be decrypted by the same Windows user account on the same machine - it is
-    not a portable secret, which is the point: it can't be copied off the machine and used
-    elsewhere. Mutually exclusive with -Password.
+    Path to a DPAPI-encrypted credential file (.cred.xml). Defaults to
+    %LOCALAPPDATA%\Tamias\repo.cred.xml for cred-* actions when omitted. Mutually exclusive with
+    -Password during repository operations.
 
     .PARAMETER Source
     Path(s) to include in backup operation.
@@ -52,37 +75,26 @@
     Displays cmdlet detailed documentation.
 
     .PARAMETER Force
-    Bypasses the confirmation prompt for destructive actions (gfs-prune, restore).
+    Bypasses confirmation prompts and allows overwriting existing DPAPI credential files.
 
     .EXAMPLE
-    $securePass = Read-Host -AsSecureString -Prompt 'Repository password'
-    tamias backup -Repository "D:\BackupRepo" -Password $securePass -Source "C:\Users\Public\Documents"
+    tamias cred-save -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
 
     .EXAMPLE
-    # Non-interactive / scheduled task usage: create the credential file once...
-    Read-Host -AsSecureString -Prompt 'Repository password' | Export-Clixml -Path "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
-    # ...then reference it in unattended runs (decryptable only by this Windows user on this machine):
-    tamias gfs-prune -Repository "D:\BackupRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" -KeepDaily 7 -KeepWeekly 4 -KeepMonthly 12 -KeepYearly 2 -Force
+    tamias cred-test -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
 
     .EXAMPLE
-    tamias restore -Repository "D:\BackupRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" -Target "C:\RestoredData" -SnapshotId "latest" -Force
+    tamias cred-rotate -Repository "D:\BackupRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" -Force
 
     .EXAMPLE
-    tamias -Help
+    tamias backup -Repository "D:\BackupRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" -Source "C:\Users\Public\Documents"
 #>
-function Get-TamiasVersion {
-    [CmdletBinding()]
-    param()
-    # Kept in sync with ModuleVersion in Tamias.psd1 - update both together
-    return '1.3.1'
-}
-
 function Invoke-Tamias {
     [CmdletBinding(DefaultParameterSetName = 'ActionSet', SupportsShouldProcess = $true, ConfirmImpact = 'High')]
     [Alias('tamias')]
     param(
         [Parameter(Position = 0, Mandatory = $true, ParameterSetName = 'ActionSet')]
-        [ValidateSet('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots')]
+        [ValidateSet('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove')]
         [string]$Action,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
@@ -90,6 +102,9 @@ function Invoke-Tamias {
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [System.Security.SecureString]$Password,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [System.Security.SecureString]$NewPassword,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [string]$PasswordFile,
@@ -121,8 +136,6 @@ function Invoke-Tamias {
         [Parameter(Mandatory = $true, ParameterSetName = 'VersionSet')]
         [switch]$Version,
 
-        # Help lives in its own parameter set: it must be usable stand-alone (e.g. `tamias -Help`)
-        # without also having to satisfy the Mandatory -Action of ActionSet
         [Parameter(Mandatory = $true, ParameterSetName = 'HelpSet')]
         [switch]$Help
     )
@@ -136,36 +149,171 @@ function Invoke-Tamias {
         return
     }
 
-    # Every action below operates against a repository, so validate this once up front
-    # instead of duplicating (or forgetting to duplicate) the check per-action
+    # Handle standalone DPAPI credential lifecycle actions that do not require a Restic repository
+    if ($Action -in @('cred-save', 'cred-test', 'cred-remove')) {
+        $effectiveCredPath = if ([string]::IsNullOrWhiteSpace($PasswordFile)) {
+            Get-DefaultTamiasCredentialPath
+        } else {
+            $PasswordFile
+        }
+
+        switch ($Action) {
+            'cred-save' {
+                $secretToSave = if ($Password) {
+                    $Password
+                } else {
+                    Read-Host -AsSecureString -Prompt 'Enter repository password to encrypt with Windows DPAPI'
+                }
+
+                if ((Test-Path -Path $effectiveCredPath) -and -not ($Force -or $PSCmdlet.ShouldProcess($effectiveCredPath, 'Overwrite existing DPAPI credential file'))) {
+                    Write-Host '[Tamias] Credential save cancelled.' -ForegroundColor Yellow
+                    return
+                }
+
+                $savedFile = Save-TamiasCredentialFile -Path $effectiveCredPath -SecurePassword $secretToSave -Force:$Force
+                Write-Host "[Tamias] DPAPI credential file saved to '$($savedFile.FullName)'." -ForegroundColor Green
+                return [PSCustomObject]@{
+                    Path          = $savedFile.FullName
+                    Saved         = $true
+                    LastWriteTime = $savedFile.LastWriteTime
+                }
+            }
+            'cred-test' {
+                return (Test-TamiasCredentialFile -Path $effectiveCredPath)
+            }
+            'cred-remove' {
+                if (-not (Test-Path -Path $effectiveCredPath -PathType Leaf)) {
+                    throw "PasswordFile '$effectiveCredPath' was not found."
+                }
+
+                if (-not ($Force -or $PSCmdlet.ShouldProcess($effectiveCredPath, 'Delete DPAPI credential file'))) {
+                    Write-Host '[Tamias] Credential removal cancelled.' -ForegroundColor Yellow
+                    return
+                }
+
+                Remove-TamiasCredentialFile -Path $effectiveCredPath
+                Write-Host "[Tamias] DPAPI credential file '$effectiveCredPath' removed." -ForegroundColor Yellow
+                return [PSCustomObject]@{
+                    Path    = $effectiveCredPath
+                    Removed = $true
+                }
+            }
+        }
+    }
+
     if (-not $Repository) {
         throw 'Parameter -Repository is required for all actions.'
+    }
+
+    if ($Action -eq 'cred-rotate') {
+        if ($Password) {
+            throw 'Action cred-rotate operates on a DPAPI credential file; use -PasswordFile and -NewPassword instead of -Password.'
+        }
+
+        $effectiveCredPath = if ([string]::IsNullOrWhiteSpace($PasswordFile)) {
+            Get-DefaultTamiasCredentialPath
+        } else {
+            $PasswordFile
+        }
+
+        $currentSecure = Read-TamiasCredentialFile -Path $effectiveCredPath
+        $nextSecure = if ($NewPassword) {
+            $NewPassword
+        } else {
+            Read-Host -AsSecureString -Prompt 'Enter new repository password to rotate and encrypt with Windows DPAPI'
+        }
+
+        if ($nextSecure.Length -le 0) {
+            throw 'New password cannot be empty.'
+        }
+
+        # restic applies strings.TrimSpace to the content of --new-password-file; a password with
+        # leading/trailing whitespace would make the repository key differ from the saved credential
+        $nextPlainCheck = ConvertFrom-SecureStringToPlain -SecureValue $nextSecure
+        $hasEdgeWhitespace = ($nextPlainCheck -ne $nextPlainCheck.Trim())
+        $nextPlainCheck = $null
+        if ($hasEdgeWhitespace) {
+            throw 'New password cannot start or end with whitespace: restic trims it when reading the new password, so the repository key and the saved credential would no longer match.'
+        }
+
+        if (-not ($Force -or $PSCmdlet.ShouldProcess("$Repository / $effectiveCredPath", 'Rotate Restic repository key and overwrite DPAPI credential file'))) {
+            Write-Host '[Tamias] Credential rotation cancelled.' -ForegroundColor Yellow
+            return
+        }
+
+        $credDirectory = Split-Path -Parent $effectiveCredPath
+        if ([string]::IsNullOrWhiteSpace($credDirectory)) {
+            $credDirectory = '.'
+        }
+        $pendingPath = "$effectiveCredPath.pending"
+
+        # Stage the new credential (DPAPI-encrypted) BEFORE touching the repository: if anything
+        # fails after restic has switched keys, the new password is still recorded on disk
+        $null = Save-TamiasCredentialFile -Path $pendingPath -SecurePassword $nextSecure -Force
+
+        # 'restic key passwd' reads the new password only from a file (--new-password-file);
+        # there is no environment variable for it. The file is owner-only and always deleted.
+        $newPasswordFile = $null
+        $resticInvoked = $false
+        try {
+            $newPasswordFile = New-TamiasSecretTempFile -SecureValue $nextSecure -Directory $credDirectory
+            $rotateEnv = @{
+                'RESTIC_REPOSITORY' = $Repository
+                'RESTIC_PASSWORD'   = ConvertFrom-SecureStringToPlain -SecureValue $currentSecure
+            }
+
+            Write-Host "[Tamias] Rotating repository encryption key at '$Repository'..." -ForegroundColor Cyan
+            $resticInvoked = $true
+            $rotateResult = Invoke-ResticProcess -Arguments @('key', 'passwd', '--new-password-file', $newPasswordFile) -Environment $rotateEnv
+        }
+        catch {
+            if (-not $resticInvoked) {
+                # Failed before restic ran: the repository is untouched, so the staged credential is moot
+                Remove-Item -LiteralPath $pendingPath -Force -ErrorAction SilentlyContinue
+                throw
+            }
+            # Spawn failure or timeout: restic may or may not have switched keys, so keep both
+            # credentials and tell the user exactly where each one is
+            throw "Credential rotation did not complete ($($_.Exception.Message)). The repository may hold either key: the current credential is still at '$effectiveCredPath' and the new one is staged at '$pendingPath'."
+        }
+        finally {
+            if ($newPasswordFile -and (Test-Path -LiteralPath $newPasswordFile)) {
+                Remove-Item -LiteralPath $newPasswordFile -Force
+            }
+        }
+
+        if ($rotateResult.ExitCode -ne 0) {
+            # restic refused the change, so the repository key is untouched: discard the staged credential
+            Remove-Item -LiteralPath $pendingPath -Force -ErrorAction SilentlyContinue
+            Write-Error "[Tamias] Action 'cred-rotate' failed with exit code $($rotateResult.ExitCode)."
+            return $rotateResult
+        }
+
+        # Promote the staged credential atomically over the old one
+        try {
+            Move-TamiasFileReplacing -Source $pendingPath -Destination $effectiveCredPath
+        }
+        catch {
+            throw "Repository key was rotated, but promoting the new credential failed ($($_.Exception.Message)). The new password is preserved, DPAPI-encrypted, at '$pendingPath': rename it to '$effectiveCredPath' to finish the rotation."
+        }
+
+        $savedRotated = Get-Item -LiteralPath $effectiveCredPath
+        Write-Host "[Tamias] Repository key rotated and DPAPI credential file updated at '$($savedRotated.FullName)'." -ForegroundColor Green
+        return $rotateResult
     }
 
     if ($Password -and $PasswordFile) {
         throw 'Parameters -Password and -PasswordFile are mutually exclusive; provide only one.'
     }
 
-    # Setup environment variables map to avoid leaking passwords over CLI process arguments
     $envMap = @{}
     $envMap['RESTIC_REPOSITORY'] = $Repository
 
-    # Resolve the effective secure password from whichever source was provided, then convert
-    # to plain text only transiently, at the last moment it's actually needed (child process
-    # environment variables are inherently plain text - there is no way around that once
-    # handed to Process.StartInfo - but we avoid holding it as plain text anywhere else)
     $resolvedSecurePassword = $null
     if ($Password) {
         $resolvedSecurePassword = $Password
     } elseif ($PasswordFile) {
-        if (-not (Test-Path -Path $PasswordFile)) {
-            throw "PasswordFile '$PasswordFile' was not found. Create one with: Read-Host -AsSecureString | Export-Clixml -Path '$PasswordFile'"
-        }
-        $imported = Import-Clixml -Path $PasswordFile
-        if ($imported -isnot [System.Security.SecureString]) {
-            throw "PasswordFile '$PasswordFile' did not contain a SecureString. Create one with: Read-Host -AsSecureString | Export-Clixml -Path '$PasswordFile'"
-        }
-        $resolvedSecurePassword = $imported
+        $resolvedSecurePassword = Read-TamiasCredentialFile -Path $PasswordFile
     }
 
     if ($resolvedSecurePassword) {
@@ -186,16 +334,14 @@ function Invoke-Tamias {
             $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
         }
         'verify' {
-            Write-Host "[Tamias] Verifying repository structural and data integrity..." -ForegroundColor Cyan
+            Write-Host '[Tamias] Verifying repository structural and data integrity...' -ForegroundColor Cyan
             $result = Invoke-ResticProcess -Arguments @('check', '--read-data-subset=1/10') -Environment $envMap
         }
         'restore' {
             if (-not $Target) { throw 'Parameter -Target is required for restore operations.' }
 
-            # Restore overwrites files at -Target; require explicit confirmation unless
-            # -Force or -Confirm:$false was passed
             if (-not ($Force -or $PSCmdlet.ShouldProcess("$Target (snapshot '$SnapshotId')", 'Restore (may overwrite existing files)'))) {
-                Write-Host "[Tamias] Restore cancelled." -ForegroundColor Yellow
+                Write-Host '[Tamias] Restore cancelled.' -ForegroundColor Yellow
                 return
             }
 
@@ -204,14 +350,12 @@ function Invoke-Tamias {
             $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
         }
         'gfs-prune' {
-            # Prune permanently deletes data outside the retention window; require explicit
-            # confirmation unless -Force or -Confirm:$false was passed
             if (-not ($Force -or $PSCmdlet.ShouldProcess($Repository, "Prune snapshots outside retention window (keep-daily=$KeepDaily, keep-weekly=$KeepWeekly, keep-monthly=$KeepMonthly, keep-yearly=$KeepYearly)"))) {
-                Write-Host "[Tamias] Prune cancelled." -ForegroundColor Yellow
+                Write-Host '[Tamias] Prune cancelled.' -ForegroundColor Yellow
                 return
             }
 
-            Write-Host "[Tamias] Executing Grandfather-Father-Son (GFS) retention prune cycle..." -ForegroundColor Cyan
+            Write-Host '[Tamias] Executing Grandfather-Father-Son (GFS) retention prune cycle...' -ForegroundColor Cyan
             $cliArgs = @(
                 'forget',
                 '--keep-daily', $KeepDaily.ToString(),
@@ -226,16 +370,11 @@ function Invoke-Tamias {
             $result = Invoke-ResticProcess -Arguments @('snapshots') -Environment $envMap
         }
         default {
-            # Defensive guard: ValidateSet already restricts $Action, but if a new action is
-            # ever added to the ValidateSet without a matching case here, fail loudly instead
-            # of silently leaving $result (and therefore $exitCode) undefined
             throw "[Tamias] Action '$Action' is recognized but has no implementation."
         }
     }
 
     if ($null -eq $result) {
-        # Reached only if a case above returned without assigning $result (shouldn't happen
-        # given the switch above, but guards against silent $null-based false negatives)
         return
     }
 
