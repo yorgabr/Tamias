@@ -2,11 +2,18 @@
 # TestResults.xml). Regenerated on every build - never something to commit.
 /output/
 
-# Defense in depth: the documented -PasswordFile workflow (README.md) writes these to
-# $env:LOCALAPPDATA, outside the repo - but if one ever ends up here by accident, never
-# let it be committed. DPAPI-encryption ties it to one Windows user/machine, so it's
-# useless anywhere else anyway, but it still shouldn't sit in git history.
+# Defense in depth for credential files. 'tamias cred-save' writes to
+# %LOCALAPPDATA%\Tamias, outside the repo, but -PasswordFile can point anywhere - and the
+# cred-* actions create their working files next to the credential file:
+#   *.cred.xml.pending       new credential staged by cred-rotate (DPAPI-encrypted)
+#   *.cred.xml.*.tmp         atomic-write temp files (DPAPI-encrypted)
+#   .tamias-*.secret.tmp     new password for 'restic key passwd' in PLAIN TEXT; always deleted
+#                            in a finally block, but left behind if the process is killed
+# DPAPI ties the encrypted ones to one Windows user/machine, but none belong in git history.
 *.cred.xml
+*.cred.xml.pending
+*.cred.xml.*.tmp
+.tamias-*.secret.tmp
 *.clixml
 
 # Local scratch Restic repositories some contributors may create for manual testing

@@ -1,6 +1,5 @@
 <p align="center">
   <a href="https://github.com/yorgabr/Tamias/actions"><img src="https://img.shields.io/github/actions/workflow/status/yorgabr/Tamias/ci.yml?branch=main&style=flat-square&logo=github" alt="CI Status"></a>
-  <a href="https://www.powershellgallery.com/packages/Tamias"><img src="https://img.shields.io/powershellgallery/v/Tamias?style=flat-square&logo=powershell" alt="PSGallery Version"></a>
   <a href="https://github.com/yorgabr/Tamias/blob/main/LICENSE"><img src="https://img.shields.io/github/license/yorgabr/Tamias?style=flat-square" alt="License"></a>
   <a href="https://github.com/pester/Pester"><img src="https://img.shields.io/badge/tested%20with-Pester%205.2%2B-blue?style=flat-square" alt="Pester"></a>
 </p>
@@ -32,10 +31,10 @@ By leveraging **Restic** as its underlying storage driver, Tamias provides encry
   - [Operate on Machines without Administrative Privileges](#operate-on-machines-without-administrative-privileges)
 - [Architecture & Key Features](#architecture--key-features)
 - [Installation Guide](#installation-guide)
-  - [Option A: PowerShell Gallery (Recommended)](#option-a-powershell-gallery-recommended)
-  - [Option B: Scoop Package Manager](#option-b-scoop-package-manager)
-  - [Option C: Winget Package Manager](#option-c-winget-package-manager)
-  - [Option D: From Source](#option-d-from-source)
+  - [Option A: From Source (Recommended)](#option-a-from-source-recommended)
+  - [Option B: PowerShell Gallery (Planned)](#option-b-powershell-gallery-planned)
+  - [Option C: Scoop Package Manager (Planned)](#option-c-scoop-package-manager-planned)
+  - [Option D: Winget Package Manager (Planned)](#option-d-winget-package-manager-planned)
 - [Credential Management](#credential-management)
 - [CLI Quickstart & Subcommands](#cli-quickstart--subcommands)
   - [1. Initialize Repository](#1-initialize-repository)
@@ -153,26 +152,7 @@ The downloaded archive is verified with SHA256 before extraction. This keeps the
 
 ## Installation Guide
 
-### Option A: PowerShell Gallery (Recommended)
-
-```powershell
-Install-Module -Name Tamias -Scope CurrentUser -Force
-```
-
-### Option B: Scoop Package Manager
-
-```powershell
-scoop bucket add yorgabr https://github.com/yorgabr/Tamias
-scoop install tamias
-```
-
-### Option C: Winget Package Manager
-
-```cmd
-winget install yorgabr.Tamias
-```
-
-### Option D: From Source
+### Option A: From Source (Recommended)
 
 Builds, tests and installs the module into your user module folder (`Documents\WindowsPowerShell\Modules`, including when Documents is redirected, e.g. to OneDrive):
 
@@ -181,6 +161,31 @@ git clone https://github.com/yorgabr/Tamias.git
 Set-Location Tamias
 .\tools\Initialize-DevEnvironment.ps1
 Invoke-Build Install
+```
+
+### Option B: PowerShell Gallery (Planned)
+
+> **Planned** - Tamias is not published to the PowerShell Gallery yet; this command will work once it is.
+
+```powershell
+Install-Module -Name Tamias -Scope CurrentUser -Force
+```
+
+### Option C: Scoop Package Manager (Planned)
+
+> **Planned** - the Scoop bucket does not exist yet; these commands will work once it is published.
+
+```powershell
+scoop bucket add yorgabr https://github.com/yorgabr/Tamias
+scoop install tamias
+```
+
+### Option D: Winget Package Manager (Planned)
+
+> **Planned** - Tamias is not in the Winget repository yet; this command will work once it is.
+
+```cmd
+winget install yorgabr.Tamias
 ```
 
 ## Credential Management
