@@ -50,7 +50,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.PS_MODULES_PATH }}
-          key: ${{ runner.os }}-psmodules-${{ hashFiles('tools/Initialize-DevEnvironment.ps1') }}
+          key: ${{ runner.os }}-psmodules-${{ hashFiles('tools/Initialize-DevEnvironment.ps1', 'tools/DevDependencies.psd1') }}
           restore-keys: |
             ${{ runner.os }}-psmodules-
 

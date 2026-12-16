@@ -27,14 +27,27 @@ task Analyze {
 }
 
 task Test Analyze, {
-    Write-Host "[Build] Running Pester 5+ unit tests with 100% mocked I/O..." -ForegroundColor Yellow
+    Write-Host "[Build] Running Pester unit and integration tests..." -ForegroundColor Yellow
     $outputDir = Join-Path -Path $BuildRoot -ChildPath 'output'
     $null = New-Item -Path $outputDir -ItemType Directory -Force
 
+    # Load a Pester that meets the shared minimum explicitly: Windows ships Pester 3.4.0 side by
+    # side, and module auto-loading alone gives no guarantee about which version answers
+    $dependencies = Import-PowerShellDataFile -Path (Join-Path -Path $BuildRoot -ChildPath 'tools/DevDependencies.psd1')
+    Import-Module -Name Pester -MinimumVersion ([version]$dependencies.Pester) -Force -ErrorAction Stop
+
     $pesterConfig = New-PesterConfiguration
-    $pesterConfig.Run.Path = Join-Path -Path $BuildRoot -ChildPath 'tests/Unit'
+    $pesterConfig.Run.Path = @(
+        (Join-Path -Path $BuildRoot -ChildPath 'tests/Unit'),
+        (Join-Path -Path $BuildRoot -ChildPath 'tests/Integration')
+    )
     $pesterConfig.Output.Verbosity = 'Detailed'
-    $pesterConfig.Run.Exit = $true
+
+    # Throw instead of exit: Run.Exit calls 'exit' from inside Invoke-Build, which reported the
+    # task as 'Done' despite failing tests. A thrown error fails this task - and therefore the
+    # build and its process exit code - through Invoke-Build's normal error handling.
+    $pesterConfig.Run.Exit = $false
+    $pesterConfig.Run.Throw = $true
 
     # Emit a machine-readable results file so CI (or any other consumer) has something to
     # publish/parse beyond the console transcript.
@@ -42,7 +55,7 @@ task Test Analyze, {
     $pesterConfig.TestResult.OutputFormat = 'NUnitXml'
     $pesterConfig.TestResult.OutputPath = Join-Path -Path $outputDir -ChildPath 'TestResults.xml'
 
-    $res = Invoke-Pester -Configuration $pesterConfig
+    Invoke-Pester -Configuration $pesterConfig
 }
 
 task Stage Clean, Test, {
@@ -54,10 +67,14 @@ task Stage Clean, Test, {
 
 task Install Stage, {
     Write-Host "[Build] Installing Tamias for the current user..." -ForegroundColor Yellow
-    $userModulePath = ($env:PSModulePath -split [IO.Path]::PathSeparator | Select-Object -First 1)
-    if ([string]::IsNullOrWhiteSpace($userModulePath)) {
-        throw 'Could not determine the current user module path from PSModulePath.'
+    # Windows PowerShell 5.1 derives its CurrentUser module path from the Documents folder,
+    # including when it is redirected (e.g. to OneDrive). The order of $env:PSModulePath is not
+    # a contract - profiles, Scoop or other tools may put another entry first.
+    $documentsPath = [Environment]::GetFolderPath('MyDocuments')
+    if ([string]::IsNullOrWhiteSpace($documentsPath)) {
+        throw 'Could not resolve the current user Documents folder.'
     }
+    $userModulePath = Join-Path -Path $documentsPath -ChildPath 'WindowsPowerShell\Modules'
 
     $installPath = Join-Path -Path $userModulePath -ChildPath 'Tamias'
     $stagedModulePath = Join-Path -Path $BuildRoot -ChildPath 'output/Tamias'

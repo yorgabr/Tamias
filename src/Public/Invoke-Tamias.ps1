@@ -44,8 +44,9 @@ function Get-TamiasVersion {
 
     .PARAMETER PasswordFile
     Path to a DPAPI-encrypted credential file (.cred.xml). Defaults to
-    %LOCALAPPDATA%\Tamias\repo.cred.xml for cred-* actions when omitted. Mutually exclusive with
-    -Password during repository operations.
+    %LOCALAPPDATA%\Tamias\repo.cred.xml when omitted: for cred-* actions always, and for
+    repository operations whenever -Password is not given and that file exists. Mutually
+    exclusive with -Password during repository operations.
 
     .PARAMETER Source
     Path(s) to include in backup operation.
@@ -165,12 +166,16 @@ function Invoke-Tamias {
                     Read-Host -AsSecureString -Prompt 'Enter repository password to encrypt with Windows DPAPI'
                 }
 
-                if ((Test-Path -Path $effectiveCredPath) -and -not ($Force -or $PSCmdlet.ShouldProcess($effectiveCredPath, 'Overwrite existing DPAPI credential file'))) {
+                $credFileExists = Test-Path -Path $effectiveCredPath
+                if ($credFileExists -and -not ($Force -or $PSCmdlet.ShouldProcess($effectiveCredPath, 'Overwrite existing DPAPI credential file'))) {
                     Write-Host '[Tamias] Credential save cancelled.' -ForegroundColor Yellow
                     return
                 }
 
-                $savedFile = Save-TamiasCredentialFile -Path $effectiveCredPath -SecurePassword $secretToSave -Force:$Force
+                # Reaching this point with an existing file means overwriting was already approved
+                # (-Force or a confirmed prompt), so the save itself must be allowed to overwrite;
+                # passing -Force:$Force made a confirmed "Yes" fail with "already exists"
+                $savedFile = Save-TamiasCredentialFile -Path $effectiveCredPath -SecurePassword $secretToSave -Force:$credFileExists
                 Write-Host "[Tamias] DPAPI credential file saved to '$($savedFile.FullName)'." -ForegroundColor Green
                 return [PSCustomObject]@{
                     Path          = $savedFile.FullName
@@ -314,6 +319,14 @@ function Invoke-Tamias {
         $resolvedSecurePassword = $Password
     } elseif ($PasswordFile) {
         $resolvedSecurePassword = Read-TamiasCredentialFile -Path $PasswordFile
+    } else {
+        # Same default the cred-* actions use: a credential saved with plain 'tamias cred-save'
+        # must also unlock plain 'tamias backup', instead of leaving restic to prompt or fail
+        $defaultCredPath = Get-DefaultTamiasCredentialPath
+        if (Test-Path -Path $defaultCredPath -PathType Leaf) {
+            Write-Verbose "[Tamias] No -Password/-PasswordFile given; using default credential file '$defaultCredPath'."
+            $resolvedSecurePassword = Read-TamiasCredentialFile -Path $defaultCredPath
+        }
     }
 
     if ($resolvedSecurePassword) {

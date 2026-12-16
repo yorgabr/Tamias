@@ -211,7 +211,8 @@ function New-TamiasSecretTempFile {
     Path to the DPAPI credential XML file.
 
     .OUTPUTS
-    [PSCustomObject] Diagnostic metadata without exposing secret material.
+    [PSCustomObject] Diagnostic metadata without exposing secret material: not even the
+    secret's length is reported, only whether it is non-empty (HasContent).
 #>
 function Test-TamiasCredentialFile {
     [CmdletBinding()]
@@ -226,7 +227,7 @@ function Test-TamiasCredentialFile {
             Path          = $Path
             Exists        = $false
             Valid         = $false
-            Length        = 0
+            HasContent    = $false
             LastWriteTime = $null
             Error         = 'File not found.'
         }
@@ -239,7 +240,7 @@ function Test-TamiasCredentialFile {
             Path          = $fileItem.FullName
             Exists        = $true
             Valid         = $true
-            Length        = $secure.Length
+            HasContent    = ($secure.Length -gt 0)
             LastWriteTime = $fileItem.LastWriteTime
             Error         = $null
         }
@@ -249,7 +250,7 @@ function Test-TamiasCredentialFile {
             Path          = $fileItem.FullName
             Exists        = $true
             Valid         = $false
-            Length        = 0
+            HasContent    = $false
             LastWriteTime = $fileItem.LastWriteTime
             Error         = $_.Exception.Message
         }

@@ -3,6 +3,12 @@
     Constructs a fluent Tamias client object supporting method chaining for DPAPI credential
     management and Restic repository operations.
 
+    .DESCRIPTION
+    Every step fails fast: a failed, cancelled or invalid step throws and the rest of the chain
+    is not run. Destructive steps (Restore, GfsPrune, RotateCredential, RemoveCredential, and
+    SaveCredential over an existing file) ask for confirmation like the CLI does, unless
+    WithForce() was called - required for unattended use.
+
     .OUTPUTS
     [PSCustomObject] Fluent Tamias builder instance.
 #>
@@ -70,7 +76,6 @@ function New-TamiasFluentObject {
         $invokeParams = @{
             Action       = 'cred-save'
             PasswordFile = $targetPath
-            Confirm      = $false
         }
 
         if ($null -ne $Password) {
@@ -84,6 +89,7 @@ function New-TamiasFluentObject {
         }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'SaveCredential'
         $this.State.PasswordFile = $targetPath
         $this.State.Password = $null
         return $this
@@ -101,6 +107,7 @@ function New-TamiasFluentObject {
         }
 
         $this.State.LastResult = Invoke-Tamias -Action 'cred-test' -PasswordFile $targetPath
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'TestCredential'
         return $this
     }
 
@@ -122,7 +129,6 @@ function New-TamiasFluentObject {
             Action       = 'cred-rotate'
             Repository   = $this.State.Repository
             PasswordFile = $targetPath
-            Confirm      = $false
         }
 
         if ($null -ne $NewPassword) {
@@ -134,6 +140,7 @@ function New-TamiasFluentObject {
         }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'RotateCredential'
         $this.State.PasswordFile = $targetPath
         return $this
     }
@@ -152,7 +159,6 @@ function New-TamiasFluentObject {
         $invokeParams = @{
             Action       = 'cred-remove'
             PasswordFile = $targetPath
-            Confirm      = $false
         }
 
         if ($this.State.Force) {
@@ -160,6 +166,7 @@ function New-TamiasFluentObject {
         }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'RemoveCredential'
         if ($this.State.PasswordFile -eq $targetPath) {
             $this.State.PasswordFile = $null
         }
@@ -175,6 +182,7 @@ function New-TamiasFluentObject {
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Init'
         return $this
     }
 
@@ -190,6 +198,7 @@ function New-TamiasFluentObject {
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Backup'
         return $this
     }
 
@@ -202,6 +211,7 @@ function New-TamiasFluentObject {
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Verify'
         return $this
     }
 
@@ -216,13 +226,13 @@ function New-TamiasFluentObject {
             Repository = $this.State.Repository
             Target     = $Target
             SnapshotId = $SnapshotId
-            Confirm    = $false
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Restore'
         return $this
     }
 
@@ -241,13 +251,13 @@ function New-TamiasFluentObject {
             KeepWeekly  = $KeepWeekly
             KeepMonthly = $KeepMonthly
             KeepYearly  = $KeepYearly
-            Confirm     = $false
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'GfsPrune'
         return $this
     }
 
@@ -260,6 +270,7 @@ function New-TamiasFluentObject {
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Snapshots'
         return $this
     }
 
@@ -268,4 +279,43 @@ function New-TamiasFluentObject {
     }
 
     return $client
+}
+<#
+    .SYNOPSIS
+    Stops a fluent Tamias chain when the step just executed did not succeed.
+
+    .DESCRIPTION
+    Invoke-Tamias reports a failed restic run as a non-terminating error and a declined
+    confirmation by returning nothing. Inside a method chain neither stops the next step
+    (e.g. Backup() would still run after a failed Init()), so both - plus an invalid credential
+    reported by cred-test - become a terminating error naming the step that failed.
+
+    .PARAMETER Result
+    The value Invoke-Tamias returned for the step.
+
+    .PARAMETER Operation
+    Name of the fluent method, used in the error message.
+#>
+function Assert-TamiasFluentResult {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [object]$Result,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Operation
+    )
+
+    if ($null -eq $Result) {
+        throw "[Tamias] $Operation() was cancelled or produced no result; the remaining chained operations were not run."
+    }
+
+    if ($Result.PSObject.Properties['ExitCode'] -and $Result.ExitCode -ne 0) {
+        $detail = if ($Result.StdErr) { " restic reported: $($Result.StdErr.Trim())" } else { '' }
+        throw "[Tamias] $Operation() failed with exit code $($Result.ExitCode); the remaining chained operations were not run.$detail"
+    }
+
+    if ($Result.PSObject.Properties['Valid'] -and -not $Result.Valid) {
+        throw "[Tamias] $Operation() found an invalid credential file '$($Result.Path)': $($Result.Error)"
+    }
 }

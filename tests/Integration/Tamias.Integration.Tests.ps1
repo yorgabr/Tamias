@@ -1,0 +1,259 @@
+<#
+    .SYNOPSIS
+    Integration test suite for Tamias using Pester 5+.
+
+    .DESCRIPTION
+    Exercises end-to-end flows across components (CLI credential lifecycle, fluent chains) and
+    the real child-process path. Restic, the network and real repositories stay mocked or
+    simulated; filesystem effects stay inside $TestDrive.
+#>
+
+BeforeAll {
+    # Import the manifest to load functions and environment state into isolation context
+    Import-Module (Join-Path -Path $PSScriptRoot -ChildPath '../../src/Tamias.psd1') -Force
+
+    # Shared helper: build a SecureString in-memory for test invocations
+    function New-TestSecureString {
+        param([string]$PlainText)
+        return (ConvertTo-SecureString -String $PlainText -AsPlainText -Force)
+    }
+}
+
+Describe 'DPAPI Credential Lifecycle (CLI)' {
+    It 'Saves, validates, and removes a DPAPI credential file via CLI actions' {
+        $credPath = Join-Path -Path $TestDrive -ChildPath 'sub\tamias-test.cred.xml'
+        $secret = New-TestSecureString -PlainText 'VaultSecret123'
+
+        $saved = Invoke-Tamias -Action 'cred-save' -PasswordFile $credPath -Password $secret -Force
+        $saved.Saved | Should -BeTrue
+        Test-Path -Path $credPath | Should -BeTrue
+
+        $check = Invoke-Tamias -Action 'cred-test' -PasswordFile $credPath
+        $check.Exists | Should -BeTrue
+        $check.Valid | Should -BeTrue
+        $check.HasContent | Should -BeTrue
+        $check.PSObject.Properties.Name | Should -Not -Contain 'Length'
+        $check.Error | Should -BeNullOrEmpty
+
+        $removed = Invoke-Tamias -Action 'cred-remove' -PasswordFile $credPath -Force
+        $removed.Removed | Should -BeTrue
+        Test-Path -Path $credPath | Should -BeFalse
+    }
+
+    It 'Does not overwrite an existing DPAPI credential file when confirmation is declined via -WhatIf' {
+        $credPath = Join-Path -Path $TestDrive -ChildPath 'existing.cred.xml'
+        $original = New-TestSecureString -PlainText 'OriginalSecret'
+        $replacement = New-TestSecureString -PlainText 'NewSecret'
+
+        Invoke-Tamias -Action 'cred-save' -PasswordFile $credPath -Password $original -Force
+        Invoke-Tamias -Action 'cred-save' -PasswordFile $credPath -Password $replacement -WhatIf
+
+        $restored = Import-Clixml -Path $credPath
+        InModuleScope -ModuleName 'Tamias' -Parameters @{ Secure = $restored } {
+            param($Secure)
+            ConvertFrom-SecureStringToPlain -SecureValue $Secure | Should -Be 'OriginalSecret'
+        }
+    }
+
+    It 'Overwrites an existing DPAPI credential file once the overwrite is confirmed' {
+        # -Confirm:$false answers "Yes" to the ShouldProcess prompt without -Force. Before the fix,
+        # the confirmed save still failed with "already exists. Pass -Force to overwrite it."
+        $credPath = Join-Path -Path $TestDrive -ChildPath 'confirmed-overwrite.cred.xml'
+        Invoke-Tamias -Action 'cred-save' -PasswordFile $credPath -Password (New-TestSecureString -PlainText 'OriginalSecret') -Force
+
+        $saved = Invoke-Tamias -Action 'cred-save' -PasswordFile $credPath -Password (New-TestSecureString -PlainText 'ReplacedSecret') -Confirm:$false
+        $saved.Saved | Should -BeTrue
+
+        $restored = Import-Clixml -Path $credPath
+        InModuleScope -ModuleName 'Tamias' -Parameters @{ Secure = $restored } {
+            param($Secure)
+            ConvertFrom-SecureStringToPlain -SecureValue $Secure | Should -Be 'ReplacedSecret'
+        }
+    }
+
+    It 'Reports Valid = $false on cred-test when file is missing or malformed' {
+        $missingPath = Join-Path -Path $TestDrive -ChildPath 'missing.cred.xml'
+        $missingCheck = Invoke-Tamias -Action 'cred-test' -PasswordFile $missingPath
+        $missingCheck.Exists | Should -BeFalse
+        $missingCheck.Valid | Should -BeFalse
+
+        $badPath = Join-Path -Path $TestDrive -ChildPath 'malformed.cred.xml'
+        'invalid-xml' | Set-Content -Path $badPath
+        $badCheck = Invoke-Tamias -Action 'cred-test' -PasswordFile $badPath
+        $badCheck.Exists | Should -BeTrue
+        $badCheck.Valid | Should -BeFalse
+        $badCheck.Error | Should -Not -BeNullOrEmpty
+    }
+
+    It 'Rotates the repository key via --new-password-file and promotes the staged DPAPI credential' {
+        # restic has no environment variable for the new key password; 'key passwd' reads it only
+        # from --new-password-file. The mock captures that file while it still exists.
+        $script:RotationCapture = @{ TempFilePath = $null; NewPasswordFromFile = $null }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+            $fileIndex = [array]::IndexOf($Arguments, '--new-password-file') + 1
+            $script:RotationCapture.TempFilePath = $Arguments[$fileIndex]
+            $script:RotationCapture.NewPasswordFromFile = [System.IO.File]::ReadAllText($Arguments[$fileIndex])
+            [PSCustomObject]@{ ExitCode = 0; StdOut = 'saved new key'; StdErr = '' }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return 'C:\Mock\restic.exe' }
+
+        $credPath = Join-Path -Path $TestDrive -ChildPath 'rotate.cred.xml'
+        $oldSecret = New-TestSecureString -PlainText 'OldKey123'
+        $newSecret = New-TestSecureString -PlainText 'NewKey456'
+
+        Invoke-Tamias -Action 'cred-save' -PasswordFile $credPath -Password $oldSecret -Force
+        $rotateRes = Invoke-Tamias -Action 'cred-rotate' -Repository 'C:\TestRepo' -PasswordFile $credPath -NewPassword $newSecret -Force
+        $rotateRes.ExitCode | Should -Be 0
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+            $Arguments[0] -eq 'key' -and
+            $Arguments[1] -eq 'passwd' -and
+            $Arguments -contains '--new-password-file' -and
+            $Environment['RESTIC_PASSWORD'] -eq 'OldKey123' -and
+            -not $Environment.ContainsKey('RESTIC_NEW_PASSWORD')
+        }
+
+        # Written without trailing newline, next to the credential file, and deleted afterwards
+        $script:RotationCapture.NewPasswordFromFile | Should -BeExactly 'NewKey456'
+        Split-Path -Parent $script:RotationCapture.TempFilePath | Should -Be $TestDrive
+        Test-Path -LiteralPath $script:RotationCapture.TempFilePath | Should -BeFalse
+        Test-Path -LiteralPath "$credPath.pending" | Should -BeFalse
+
+        $persisted = Import-Clixml -Path $credPath
+        InModuleScope -ModuleName 'Tamias' -Parameters @{ Secure = $persisted } {
+            param($Secure)
+            ConvertFrom-SecureStringToPlain -SecureValue $Secure | Should -Be 'NewKey456'
+        }
+    }
+
+    It 'Keeps the current credential and discards the staged one when restic rejects the rotation' {
+        $script:RotationCapture = @{ TempFilePath = $null }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+            $script:RotationCapture.TempFilePath = $Arguments[[array]::IndexOf($Arguments, '--new-password-file') + 1]
+            [PSCustomObject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Fatal: wrong password or no key found' }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return 'C:\Mock\restic.exe' }
+
+        $credPath = Join-Path -Path $TestDrive -ChildPath 'rotate-fail.cred.xml'
+        Invoke-Tamias -Action 'cred-save' -PasswordFile $credPath -Password (New-TestSecureString -PlainText 'OldKey123') -Force
+
+        $rotateRes = Invoke-Tamias -Action 'cred-rotate' -Repository 'C:\TestRepo' -PasswordFile $credPath -NewPassword (New-TestSecureString -PlainText 'NewKey456') -Force -ErrorAction SilentlyContinue
+        $rotateRes.ExitCode | Should -Be 1
+
+        Test-Path -LiteralPath $script:RotationCapture.TempFilePath | Should -BeFalse
+        Test-Path -LiteralPath "$credPath.pending" | Should -BeFalse
+
+        $persisted = Import-Clixml -Path $credPath
+        InModuleScope -ModuleName 'Tamias' -Parameters @{ Secure = $persisted } {
+            param($Secure)
+            ConvertFrom-SecureStringToPlain -SecureValue $Secure | Should -Be 'OldKey123'
+        }
+    }
+
+    It 'Rejects a new password with leading or trailing whitespace before touching the repository' {
+        # restic applies strings.TrimSpace to --new-password-file, so such a password would leave
+        # the repository key and the saved credential out of sync
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return 'C:\Mock\restic.exe' }
+
+        $credPath = Join-Path -Path $TestDrive -ChildPath 'rotate-ws.cred.xml'
+        Invoke-Tamias -Action 'cred-save' -PasswordFile $credPath -Password (New-TestSecureString -PlainText 'OldKey123') -Force
+
+        { Invoke-Tamias -Action 'cred-rotate' -Repository 'C:\TestRepo' -PasswordFile $credPath -NewPassword (New-TestSecureString -PlainText 'NewKey456 ') -Force } |
+            Should -Throw -ExpectedMessage '*whitespace*'
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly
+        Test-Path -LiteralPath "$credPath.pending" | Should -BeFalse
+    }
+}
+
+Describe 'Fluent Builder Interface (New-Tamias)' {
+    It 'Chains DPAPI credential management and backup operations seamlessly' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return 'C:\Mock\restic.exe' }
+
+        $credPath = Join-Path -Path $TestDrive -ChildPath 'fluent.cred.xml'
+        $secret = New-TestSecureString -PlainText 'FluentSecret99'
+
+        $client = (New-Tamias).
+            WithRepository('C:\FluentRepo').
+            WithPasswordFile($credPath).
+            WithForce($true).
+            SaveCredential($secret).
+            Init().
+            Backup(@('C:\ProjectA', 'C:\ProjectB'))
+
+        $client.Result().ExitCode | Should -Be 0
+        $client.TestCredential().Result().Valid | Should -BeTrue
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+            $Arguments[0] -eq 'backup' -and
+            $Arguments[1] -eq 'C:\ProjectA' -and
+            $Arguments[2] -eq 'C:\ProjectB' -and
+            $Environment['RESTIC_PASSWORD'] -eq 'FluentSecret99'
+        }
+
+        $null = $client.RemoveCredential()
+        Test-Path -Path $credPath | Should -BeFalse
+    }
+
+    It 'Stops the chain when a step fails instead of running the next one' {
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return 'C:\Mock\restic.exe' }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'init' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Fatal: create repository failed' }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'backup' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $client = (New-Tamias).WithRepository('C:\FluentRepo').WithPassword((New-TestSecureString -PlainText 'Secret'))
+        { $client.Init().Backup(@('C:\Data')) } | Should -Throw -ExpectedMessage '*Init()*exit code 1*'
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'backup' } -Times 0 -Exactly
+    }
+
+    It 'Stops the chain when TestCredential finds an invalid credential file' {
+        $missingPath = Join-Path -Path $TestDrive -ChildPath 'does-not-exist.cred.xml'
+        { (New-Tamias).WithPasswordFile($missingPath).TestCredential() } | Should -Throw -ExpectedMessage '*TestCredential()*invalid credential file*'
+    }
+
+    It 'Leaves destructive steps to ShouldProcess unless WithForce() is used' {
+        # Destructive fluent steps must neither suppress confirmation (no hard-coded -Confirm:$false)
+        # nor force it on their own: -Force is passed only after WithForce()
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $null = (New-Tamias -Repository 'C:\FluentRepo').Restore('C:\RestoreTarget')
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'restore' -and -not $PesterBoundParameters.ContainsKey('Confirm') -and -not $Force
+        }
+
+        $null = (New-Tamias -Repository 'C:\FluentRepo').WithForce($true).GfsPrune()
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'gfs-prune' -and -not $PesterBoundParameters.ContainsKey('Confirm') -and $Force
+        }
+    }
+}
+
+Describe 'Invoke-ResticProcess against a real child process' -Skip:([System.Environment]::OSVersion.Platform -ne 'Win32NT') {
+    # Deliberately NOT mocking the process layer: every other test mocks Invoke-ResticProcess,
+    # which is how a .NET Core-only API (ProcessStartInfo.ArgumentList) once shipped unnoticed.
+    # cmd.exe stands in for restic so the real ProcessStartInfo/pipe/exit-code path runs on
+    # whatever runtime executes the suite (Windows PowerShell 5.1 in CI).
+    It 'Spawns the process, captures stdout and stderr completely and returns the exit code' {
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return $env:ComSpec }
+
+        $result = InModuleScope -ModuleName 'Tamias' {
+            Invoke-ResticProcess -Arguments @('/c', 'echo captured-out& echo captured-err 1>&2& exit /b 3') -TimeoutSeconds 60 3>$null 6>$null
+        }
+
+        $result.ExitCode | Should -Be 3
+        $result.StdOut | Should -Match 'captured-out'
+        $result.StdErr | Should -Match 'captured-err'
+    }
+}
