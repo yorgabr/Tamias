@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="https://img.shields.io/github/actions/workflow/status/yorgabr/Tamias/ci.yml?branch=main&style=flat-square&logo=github" alt="CI Status">
+  <a href="https://github.com/yorgabr/Tamias/actions"><img src="https://img.shields.io/github/actions/workflow/status/yorgabr/Tamias/ci.yml?branch=main&style=flat-square&logo=github" alt="CI Status"></a>
   <a href="https://www.powershellgallery.com/packages/Tamias"><img src="https://img.shields.io/powershellgallery/v/Tamias?style=flat-square&logo=powershell" alt="PSGallery Version"></a>
   <a href="https://github.com/yorgabr/Tamias/blob/main/LICENSE"><img src="https://img.shields.io/github/license/yorgabr/Tamias?style=flat-square" alt="License"></a>
-  <a href="https://github.com/pester/Pester"><img src="https://img.shields.io/badge/tested%20with-Pester%205%2B-blue?style=flat-square" alt="Pester"></a>
+  <a href="https://github.com/pester/Pester"><img src="https://img.shields.io/badge/tested%20with-Pester%205.2%2B-blue?style=flat-square" alt="Pester"></a>
 </p>
 
 <h1 align="center">Tamias</h1>
@@ -19,7 +19,7 @@
 
 **Tamias** (*tam-ee-as*, Greek for *steward* or *storekeeper*, named after the chipmunk genus known for storing provisions) is an open-source backup orchestration system built natively for **PowerShell 5.1 and Windows** environments where elevated permissions may not be available.
 
-By leveraging **Restic** as its underlying storage driver, Tamias provides encrypted, content-addressable, chunk-level deduplicated backups with native support for **Grandfather-Father-Son (GFS)** retention. It is designed to run under an ordinary Windows user account and exposes a concise command-line interface for automation, scheduled jobs, and interactive administration.
+By leveraging **Restic** as its underlying storage driver, Tamias provides encrypted, content-addressable, chunk-level deduplicated backups with native support for **Grandfather-Father-Son (GFS)** retention. It is designed to run under an ordinary Windows user account and exposes a concise command-line interface - plus a chainable PowerShell API - for automation, scheduled jobs, and interactive administration.
 
 ## Table of Contents
 
@@ -35,12 +35,15 @@ By leveraging **Restic** as its underlying storage driver, Tamias provides encry
   - [Option A: PowerShell Gallery (Recommended)](#option-a-powershell-gallery-recommended)
   - [Option B: Scoop Package Manager](#option-b-scoop-package-manager)
   - [Option C: Winget Package Manager](#option-c-winget-package-manager)
+  - [Option D: From Source](#option-d-from-source)
+- [Credential Management](#credential-management)
 - [CLI Quickstart & Subcommands](#cli-quickstart--subcommands)
   - [1. Initialize Repository](#1-initialize-repository)
   - [2. Perform Incremental Backup](#2-perform-incremental-backup)
   - [3. Run GFS Retention Maintenance](#3-run-gfs-retention-maintenance)
   - [4. Verify Repository Data Integrity](#4-verify-repository-data-integrity)
   - [5. Granular Restoration](#5-granular-restoration)
+- [Fluent PowerShell API](#fluent-powershell-api)
 - [Developer Environment & Building](#developer-environment--building)
 - [License & Author](#license--author)
 
@@ -63,20 +66,20 @@ Restic deduplicates repeated blocks within and across snapshots, so small change
 
 ### Automate Backups with Scheduled Tasks
 
-Create a DPAPI-encrypted credential once and reuse it from a script or scheduled task running as the same user and on the same computer:
+Save a DPAPI-encrypted credential once, then reuse it from a script or scheduled task running as the same user on the same computer:
 
 ```powershell
-Read-Host -AsSecureString -Prompt 'Repository password' |
-  Export-Clixml -Path "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
+# Prompts for the password and saves it to %LOCALAPPDATA%\Tamias\repo.cred.xml
+tamias cred-save
 
-# Example scheduled task script:
+# Example scheduled task script: with no -Password/-PasswordFile, the default
+# credential file saved above is used automatically
 tamias backup `
   -Repository "D:\Backups\ScheduledRepo" `
-  -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" `
   -Source "C:\Data", "C:\Config"
 ```
 
-The credential file cannot be reused directly by another Windows user or computer. Passwords are not passed as command-line arguments.
+The credential file cannot be reused by another Windows user or computer. Passwords are never passed as command-line arguments. Unattended jobs cannot answer confirmation prompts, so destructive actions (`gfs-prune`, `restore`) must be given `-Force` there - see below.
 
 ### Apply a GFS Retention Policy
 
@@ -85,19 +88,17 @@ Combine daily, weekly, monthly, and yearly retention in a recurring maintenance 
 ```powershell
 tamias gfs-prune `
   -Repository "D:\Backups\CorporateRepo" `
-  -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" `
   -KeepDaily 7 `
   -KeepWeekly 4 `
   -KeepMonthly 12 `
   -KeepYearly 2
 ```
 
-Because pruning permanently deletes snapshots, Tamias asks for confirmation before it continues. Use `-Force` only in trusted scripts that have been reviewed and tested:
+Because pruning permanently deletes snapshots, Tamias asks for confirmation before it continues; `-WhatIf` shows what would happen without changing anything. Use `-Force` only in trusted scripts that have been reviewed and tested:
 
 ```powershell
 tamias gfs-prune `
   -Repository "D:\Backups\CorporateRepo" `
-  -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" `
   -KeepDaily 7 `
   -KeepWeekly 4 `
   -KeepMonthly 12 `
@@ -110,27 +111,22 @@ tamias gfs-prune `
 List available snapshots and restore the latest snapshot to a dedicated recovery folder:
 
 ```powershell
-tamias snapshots `
-  -Repository "D:\Backups\CorporateRepo" `
-  -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
+tamias snapshots -Repository "D:\Backups\CorporateRepo"
 
 tamias restore `
   -Repository "D:\Backups\CorporateRepo" `
-  -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" `
   -Target "C:\RestoredFiles" `
   -SnapshotId "latest"
 ```
 
-To recover a specific version, replace `latest` with a snapshot ID returned by `snapshots`. Restores are confirmed before existing files can be overwritten; use `-Force` only for valid automated recovery workflows.
+To recover a specific version, replace `latest` with a snapshot ID returned by `snapshots`. Restores are confirmed before existing files can be overwritten; use `-Force` only for validated automated recovery workflows.
 
 ### Periodically Verify Repository Integrity
 
 Run Restic structural checks and a sampled read check of repository data:
 
 ```powershell
-tamias verify `
-  -Repository "D:\Backups\CorporateRepo" `
-  -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
+tamias verify -Repository "D:\Backups\CorporateRepo"
 ```
 
 The `verify` action runs `check --read-data-subset=1/10`, allowing periodic integrity checks without reading the entire repository every time.
@@ -149,10 +145,11 @@ The downloaded archive is verified with SHA256 before extraction. This keeps the
 
 - **Non-Admin Operational Scope:** Executes in a standard user context (`CurrentUser`). Locates or downloads Restic to `%LOCALAPPDATA%\Tamias\bin` and verifies downloads with a pinned SHA256 checksum.
 - **Content-Addressable Deduplication:** Uses Restic's variable-size chunk deduplication so identical blocks across files or snapshots consume no additional storage.
-- **GFS Retention Engine:** Automates pruning with `--keep-daily`, `--keep-weekly`, `--keep-monthly`, and `--keep-yearly`. Destructive operations require confirmation unless `-Force` or `-Confirm:$false` is supplied.
-- **Idempotency & Auto-Healing:** Detects stale or conflicting repository locks through stable Restic error messages and attempts to unlock the repository.
+- **GFS Retention Engine:** Automates pruning with `--keep-daily`, `--keep-weekly`, `--keep-monthly`, and `--keep-yearly`. Destructive operations require confirmation unless `-Force` or `-Confirm:$false` is supplied, and support `-WhatIf`.
+- **Idempotency & Auto-Healing:** Detects repository lock conflicts (Restic's lock error message, or exit code 11 on Restic 0.17+) and runs `restic unlock`, which removes only stale locks - never one held by another running job. Other failures (wrong password, network errors, full disk) never trigger an unlock.
+- **Secure Credential Handling:** Accepts `SecureString` input and machine/user-bound DPAPI credential files, with a `cred-*` lifecycle (save, test, rotate, remove). Credential files are written atomically, and secrets reach Restic through environment variables rather than command-line arguments.
+- **Fluent API:** `New-Tamias` returns a chainable client that stops at the first failed, cancelled or invalid step.
 - **Native Tab Completion:** Registers dynamic completers for both `Invoke-Tamias` and the `tamias` alias.
-- **Secure Credential Handling:** Supports `SecureString` input and machine/user-bound DPAPI credential files (`-PasswordFile`) while forwarding secrets to Restic through environment variables rather than command-line arguments.
 
 ## Installation Guide
 
@@ -175,18 +172,48 @@ scoop install tamias
 winget install yorgabr.Tamias
 ```
 
-## CLI Quickstart & Subcommands
+### Option D: From Source
 
-Repository passwords are never accepted as plain-text strings. Choose one of:
+Builds, tests and installs the module into your user module folder (`Documents\WindowsPowerShell\Modules`, including when Documents is redirected, e.g. to OneDrive):
 
 ```powershell
-# Interactive: prompt once per invocation, then reuse $securePass in the same session
+git clone https://github.com/yorgabr/Tamias.git
+Set-Location Tamias
+.\tools\Initialize-DevEnvironment.ps1
+Invoke-Build Install
+```
+
+## Credential Management
+
+The `cred-*` actions manage DPAPI-encrypted credential files. When `-PasswordFile` is omitted they use `%LOCALAPPDATA%\Tamias\repo.cred.xml`, which repository actions also fall back to whenever neither `-Password` nor `-PasswordFile` is given.
+
+```powershell
+# Save (prompts for the password unless -Password is given); asks before overwriting
+tamias cred-save
+
+# Check that the file exists and decrypts - reports Path, Exists, Valid, HasContent,
+# LastWriteTime and Error, never the secret or its length
+tamias cred-test
+
+# Change the repository key and the saved credential together
+tamias cred-rotate -Repository "D:\Backups\CorporateRepo"
+
+# Delete the credential file (asks for confirmation)
+tamias cred-remove
+```
+
+`cred-rotate` stages the new credential next to the current one (`repo.cred.xml.pending`) before touching the repository, passes the new password to `restic key passwd` through a short-lived file readable only by your user, and replaces the saved credential only after Restic accepts the change. If anything fails midway, both credentials stay on disk and the error says where each one is. New passwords cannot start or end with whitespace, because Restic trims it when reading the new password.
+
+## CLI Quickstart & Subcommands
+
+Repository passwords are never accepted as plain-text strings. Either pass a `SecureString` with `-Password`, or save a credential once with `tamias cred-save` and omit the password from every command:
+
+```powershell
+# Interactive: prompt once, then reuse $securePass in the same session
 $securePass = Read-Host -AsSecureString -Prompt 'Repository password'
 
-# Non-interactive / scheduled tasks: create a DPAPI-encrypted credential file once
-# (decryptable only by this Windows user on this machine), then use -PasswordFile
-Read-Host -AsSecureString -Prompt 'Repository password' |
-    Export-Clixml -Path "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
+# Recurring / scheduled use: save once, then omit -Password
+tamias cred-save
 ```
 
 ### 1. Initialize Repository
@@ -198,28 +225,43 @@ tamias init -Repository "D:\Backups\CorporateRepo" -Password $securePass
 ### 2. Perform Incremental Backup
 
 ```powershell
-tamias backup -Repository "D:\Backups\CorporateRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" -Source "C:\Users\Public\Documents", "C:\Projects"
+tamias backup -Repository "D:\Backups\CorporateRepo" -Source "C:\Users\Public\Documents", "C:\Projects"
 ```
 
 ### 3. Run GFS Retention Maintenance
 
 ```powershell
-tamias gfs-prune -Repository "D:\Backups\CorporateRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" -KeepDaily 7 -KeepWeekly 4 -KeepMonthly 12 -KeepYearly 2 -Force
+tamias gfs-prune -Repository "D:\Backups\CorporateRepo" -KeepDaily 7 -KeepWeekly 4 -KeepMonthly 12 -KeepYearly 2
 ```
 
 ### 4. Verify Repository Data Integrity
 
 ```powershell
-tamias verify -Repository "D:\Backups\CorporateRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
+tamias verify -Repository "D:\Backups\CorporateRepo"
 ```
 
 ### 5. Granular Restoration
 
 ```powershell
-tamias restore -Repository "D:\Backups\CorporateRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" -Target "C:\RestoredFiles" -SnapshotId "latest" -Force
+tamias restore -Repository "D:\Backups\CorporateRepo" -Target "C:\RestoredFiles" -SnapshotId "latest"
 ```
 
-> `gfs-prune` permanently deletes data outside the retention window, and `restore` may overwrite existing files at `-Target`; both operations prompt for confirmation unless `-Force` is passed.
+> `gfs-prune` permanently deletes data outside the retention window, and `restore` may overwrite existing files at `-Target`; both prompt for confirmation unless `-Force` is passed, and both support `-WhatIf`.
+
+## Fluent PowerShell API
+
+`New-Tamias` returns a client whose methods return the client itself, so steps can be chained:
+
+```powershell
+$tamias = (New-Tamias).WithRepository('D:\Backups\CorporateRepo').WithPasswordFile()
+
+$tamias.TestCredential().Backup(@('C:\Data', 'C:\Projects')).Verify().Result()
+```
+
+- `WithPasswordFile()` without an argument uses the default credential file; `WithPassword($secureString)` uses an in-memory `SecureString` instead.
+- Every step fails fast: a failed, cancelled or invalid step throws, and the rest of the chain does not run.
+- Destructive steps (`Restore`, `GfsPrune`, `RotateCredential`, `RemoveCredential`, and `SaveCredential` over an existing file) ask for confirmation like the CLI. Call `WithForce()` to skip it - required for unattended use.
+- `Result()` returns the output of the last step.
 
 ## Developer Environment & Building
 
@@ -230,14 +272,14 @@ To bootstrap dependencies, execute tests, and run static code analysis:
 git clone https://github.com/yorgabr/Tamias.git
 Set-Location Tamias
 
-# 2. Bootstrap development dependencies (Pester 5+, PSScriptAnalyzer, Invoke-Build)
+# 2. Bootstrap development dependencies (minimum versions in tools/DevDependencies.psd1)
 .\tools\Initialize-DevEnvironment.ps1
 
 # 3. Trigger the automated build pipeline
 Invoke-Build -File .\tamias.build.ps1
 ```
 
-The default Invoke-Build task runs PSScriptAnalyzer and the Pester unit suite. Test output is written to `output/TestResults.xml` in NUnit XML format.
+The default task runs PSScriptAnalyzer over `src/` and `tools/`, then the Pester unit (`tests/Unit`) and integration (`tests/Integration`) suites; results are written to `output/TestResults.xml` in NUnit XML format. `Invoke-Build Stage` packages the module into `output/Tamias`, and `Invoke-Build Install` installs it for the current user. See [CONTRIBUTING.md](CONTRIBUTING.md) for coding standards, test guidelines and the release process.
 
 ## License & Author
 
