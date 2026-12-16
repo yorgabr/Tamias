@@ -303,4 +303,35 @@ Describe 'Invoke-ResticProcess against a real child process' -Skip:([System.Envi
 
         $elapsed.TotalSeconds | Should -BeLessThan 15
     }
+
+    It 'Hands each stdout line to -OutputLineHandler as it arrives, not only after exit' {
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return $env:ComSpec }
+
+        # ~2 s pass between the two lines; if output were only delivered after exit, both
+        # would reach the handler at practically the same moment
+        $seen = New-Object System.Collections.ArrayList
+        $result = InModuleScope -ModuleName 'Tamias' -Parameters @{ Seen = $seen } {
+            param($Seen)
+            $handler = { param($line) $null = $Seen.Add([PSCustomObject]@{ Line = $line.Trim(); At = [DateTime]::UtcNow }) }.GetNewClosure()
+            Invoke-ResticProcess -Arguments @('/c', 'echo first& ping -n 3 127.0.0.1 >nul& echo second') -TimeoutSeconds 60 -OutputLineHandler $handler 3>$null 6>$null
+        }
+
+        @($seen | ForEach-Object { $_.Line }) | Should -Be @('first', 'second')
+        ($seen[1].At - $seen[0].At).TotalSeconds | Should -BeGreaterThan 1
+        $result.StdOut | Should -Match 'second'
+    }
+
+    It 'Disables a failing -OutputLineHandler with a warning instead of aborting the run' {
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return $env:ComSpec }
+
+        $outcome = InModuleScope -ModuleName 'Tamias' {
+            $result = Invoke-ResticProcess -Arguments @('/c', 'echo one& echo two') -TimeoutSeconds 60 -OutputLineHandler { throw 'display bug' } -WarningAction SilentlyContinue -WarningVariable handlerWarnings 6>$null
+            [PSCustomObject]@{ Result = $result; Warnings = ($handlerWarnings | Out-String) }
+        }
+
+        $outcome.Result.ExitCode | Should -Be 0
+        $outcome.Result.StdOut | Should -Match 'two'
+        $outcome.Warnings | Should -Match 'disabled'
+    }
 }
+

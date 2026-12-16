@@ -349,6 +349,13 @@ function Invoke-Tamias {
         $envMap['RESTIC_PASSWORD'] = ConvertFrom-SecureStringToPlain -SecureValue $resolvedSecurePassword
     }
 
+    # With --json, restic emits status lines at up to 60 per second by default; two per second
+    # is plenty for a progress bar and keeps Windows PowerShell 5.1 responsive. An explicit
+    # RESTIC_PROGRESS_FPS in the caller's environment always wins.
+    if (-not $env:RESTIC_PROGRESS_FPS) {
+        $envMap['RESTIC_PROGRESS_FPS'] = '2'
+    }
+
     $result = $null
 
     switch ($Action) {
@@ -358,9 +365,15 @@ function Invoke-Tamias {
         }
         'backup' {
             if (-not $Source) { throw 'Parameter -Source is required for backup operations.' }
-            $cliArgs = @('backup') + $Source
+            # --json goes last so the source paths keep their argument positions
+            $cliArgs = @('backup') + $Source + @('--json')
             Write-Host "[Tamias] Executing deduplicated incremental backup for: $($Source -join ', ')..." -ForegroundColor Cyan
-            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds
+            $progressHandler = { param($line) Write-TamiasResticJsonLine -Line $line -Activity 'Tamias backup' }
+            try {
+                $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds -OutputLineHandler $progressHandler
+            } finally {
+                Write-Progress -Id 1 -Activity 'Tamias backup' -Completed
+            }
         }
         'verify' {
             Write-Host '[Tamias] Verifying repository structural and data integrity...' -ForegroundColor Cyan
@@ -375,8 +388,13 @@ function Invoke-Tamias {
             }
 
             Write-Host "[Tamias] Restoring snapshot '$SnapshotId' to target location '$Target'..." -ForegroundColor Cyan
-            $cliArgs = @('restore', $SnapshotId, '--target', $Target)
-            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds
+            $cliArgs = @('restore', $SnapshotId, '--target', $Target, '--json')
+            $progressHandler = { param($line) Write-TamiasResticJsonLine -Line $line -Activity 'Tamias restore' }
+            try {
+                $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds -OutputLineHandler $progressHandler
+            } finally {
+                Write-Progress -Id 1 -Activity 'Tamias restore' -Completed
+            }
         }
         'gfs-prune' {
             if (-not ($Force -or $PSCmdlet.ShouldProcess($Repository, "Prune snapshots outside retention window (keep-daily=$KeepDaily, keep-weekly=$KeepWeekly, keep-monthly=$KeepMonthly, keep-yearly=$KeepYearly)"))) {

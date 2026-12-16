@@ -225,6 +225,40 @@ Describe 'Tamias Module Core Test Suite' {
             }
         }
 
+        It 'Requests JSON output and live progress for backup, throttling restic status lines' {
+            $savedFps = $env:RESTIC_PROGRESS_FPS
+            try {
+                $env:RESTIC_PROGRESS_FPS = $null
+                Invoke-Tamias -Action 'backup' -Repository 'C:\TestRepo' -Password $script:TestPassword -Source 'C:\Data'
+            } finally {
+                $env:RESTIC_PROGRESS_FPS = $savedFps
+            }
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+                $Arguments[-1] -eq '--json' -and $null -ne $OutputLineHandler -and $Environment['RESTIC_PROGRESS_FPS'] -eq '2'
+            }
+        }
+
+        It 'Keeps a RESTIC_PROGRESS_FPS already set by the caller' {
+            $savedFps = $env:RESTIC_PROGRESS_FPS
+            try {
+                $env:RESTIC_PROGRESS_FPS = '5'
+                Invoke-Tamias -Action 'backup' -Repository 'C:\TestRepo' -Password $script:TestPassword -Source 'C:\Data'
+            } finally {
+                $env:RESTIC_PROGRESS_FPS = $savedFps
+            }
+            # Not overridden: restic inherits the caller's value from the parent environment
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+                -not $Environment.ContainsKey('RESTIC_PROGRESS_FPS')
+            }
+        }
+
+        It 'Requests JSON output and live progress for restore' {
+            Invoke-Tamias -Action 'restore' -Repository 'C:\TestRepo' -Password $script:TestPassword -Target 'C:\RestoreFolder' -Force
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+                $Arguments[0] -eq 'restore' -and $Arguments[-1] -eq '--json' -and $null -ne $OutputLineHandler
+            }
+        }
+
         It 'Never passes the password as a bare CLI argument (regression: credentials must travel via environment only)' {
             $secret = New-TestSecureString -PlainText 'SuperSecretValue'
             Invoke-Tamias -Action 'init' -Repository 'C:\TestRepo' -Password $secret
@@ -368,5 +402,102 @@ Describe 'Remove-StaleTamiasSecretTempFile' {
             param($Dir)
             Remove-StaleTamiasSecretTempFile -Directory $Dir
         } | Should -Be 0
+    }
+}
+
+Describe 'Format-TamiasByteSize' {
+    # The decimal separator follows the current culture (e.g. '1,5' under pt-BR)
+    It 'Formats <Bytes> bytes as <Pattern>' -TestCases @(
+        @{ Bytes = 512; Pattern = '^512 B$' }
+        @{ Bytes = 1536; Pattern = '^1[.,]5 KiB$' }
+        @{ Bytes = 1073741824; Pattern = '^1[.,]0 GiB$' }
+    ) {
+        param($Bytes, $Pattern)
+        InModuleScope -ModuleName 'Tamias' -Parameters @{ Bytes = $Bytes } {
+            param($Bytes)
+            Format-TamiasByteSize -Bytes $Bytes
+        } | Should -Match $Pattern
+    }
+}
+
+Describe 'Write-TamiasResticJsonLine' {
+    BeforeEach {
+        Mock -ModuleName 'Tamias' -CommandName 'Write-Progress' -MockWith { }
+        Mock -ModuleName 'Tamias' -CommandName 'Write-Host' -MockWith { }
+        Mock -ModuleName 'Tamias' -CommandName 'Write-Warning' -MockWith { }
+
+        # Calls the private presenter with one restic --json line
+        function Invoke-JsonLine {
+            param([string]$Line, [string]$Activity = 'Tamias backup')
+            InModuleScope -ModuleName 'Tamias' -Parameters @{ Line = $Line; Activity = $Activity } {
+                param($Line, $Activity)
+                Write-TamiasResticJsonLine -Line $Line -Activity $Activity
+            }
+        }
+    }
+
+    It 'Turns a backup status line into a progress update' {
+        Invoke-JsonLine -Line '{"message_type":"status","seconds_elapsed":5,"seconds_remaining":15,"percent_done":0.4231,"total_files":200,"files_done":80,"total_bytes":2147483648,"bytes_done":908066816,"error_count":0,"current_files":["C:\\Data\\big.iso"]}'
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Write-Progress' -Times 1 -Exactly -ParameterFilter {
+            $PercentComplete -eq 42 -and $SecondsRemaining -eq 15 -and $Status -like '*80 of 200 files*' -and $CurrentOperation -eq 'C:\Data\big.iso'
+        }
+    }
+
+    It 'Turns a restore status line into a progress update' {
+        Invoke-JsonLine -Activity 'Tamias restore' -Line '{"message_type":"status","seconds_elapsed":3,"percent_done":0.5,"total_files":10,"files_restored":5,"total_bytes":2048,"bytes_restored":1024}'
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Write-Progress' -Times 1 -Exactly -ParameterFilter {
+            $Activity -eq 'Tamias restore' -and $PercentComplete -eq 50 -and $Status -like '*5 of 10 files*'
+        }
+    }
+
+    It 'Reports a scanning state while totals are still unknown' {
+        Invoke-JsonLine -Line '{"message_type":"status","seconds_elapsed":1,"percent_done":0,"total_files":0,"files_done":0,"total_bytes":0,"bytes_done":0}'
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Write-Progress' -Times 1 -Exactly -ParameterFilter {
+            $Status -eq 'Scanning...' -and $PercentComplete -eq 0
+        }
+    }
+
+    It 'Shows the backup summary as one line with a short snapshot id' {
+        Invoke-JsonLine -Line '{"message_type":"summary","files_new":3,"files_changed":1,"files_unmodified":96,"dirs_new":0,"dirs_changed":1,"dirs_unmodified":9,"data_blobs":4,"tree_blobs":2,"data_added":1048576,"total_files_processed":100,"total_bytes_processed":5242880,"total_duration":12.5,"snapshot_id":"abcdef1234567890abcdef1234567890"}'
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Write-Host' -Times 1 -Exactly -ParameterFilter {
+            "$Object" -like '*Snapshot abcdef12 saved: 3 new, 1 changed, 96 unchanged files*'
+        }
+    }
+
+    It 'Shows the restore summary as one line' {
+        Invoke-JsonLine -Activity 'Tamias restore' -Line '{"message_type":"summary","seconds_elapsed":7,"total_files":12,"files_restored":12,"total_bytes":4096,"bytes_restored":4096}'
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Write-Host' -Times 1 -Exactly -ParameterFilter {
+            "$Object" -like '*Restored 12 of 12 files*'
+        }
+    }
+
+    It 'Raises restic error messages as warnings immediately' {
+        Invoke-JsonLine -Line '{"message_type":"error","error":"access denied","during":"archival","item":"C:\\Locked\\file.db"}'
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Write-Warning' -Times 1 -Exactly -ParameterFilter {
+            $Message -like '*access denied*archival*Locked*file.db*'
+        }
+    }
+
+    It 'Understands an error serialized as an object' {
+        Invoke-JsonLine -Line '{"message_type":"error","error":{"message":"file vanished"},"during":"scan","item":"C:\\Temp\\x"}'
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Write-Warning' -Times 1 -Exactly -ParameterFilter {
+            $Message -like '*file vanished*'
+        }
+    }
+
+    It 'Passes non-JSON lines through unchanged' {
+        Invoke-JsonLine -Line 'plain text from restic'
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Write-Host' -Times 1 -Exactly -ParameterFilter {
+            "$Object" -eq 'plain text from restic'
+        }
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Write-Progress' -Times 0 -Exactly
     }
 }

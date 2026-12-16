@@ -19,6 +19,11 @@
     .PARAMETER SuppressAutoUnlock
     Internal recursion guard: prevents an unlock retry from itself triggering another unlock attempt.
 
+    .PARAMETER OutputLineHandler
+    Script block invoked with each stdout line as soon as restic writes it (e.g. to render
+    --json progress). When given, stdout is not echoed again at the end; StdOut in the result
+    still holds every line. A failing handler is disabled with a warning, never aborting restic.
+
     .OUTPUTS
     [PSCustomObject] with ExitCode, StdOut, and StdErr properties.
 #>
@@ -36,7 +41,10 @@ function Invoke-ResticProcess {
         [int]$TimeoutSeconds = 0,
 
         [Parameter(Mandatory = $false)]
-        [switch]$SuppressAutoUnlock
+        [switch]$SuppressAutoUnlock,
+
+        [Parameter(Mandatory = $false)]
+        [scriptblock]$OutputLineHandler
     )
 
     $binaryPath = Get-ResticBinary
@@ -87,27 +95,51 @@ function Invoke-ResticProcess {
         # restic fail at once (empty password) instead of blocking forever on a prompt nobody sees
         $process.StandardInput.Close()
 
-        # Drain both pipes concurrently from the start. This replaces the previous
-        # Register-ObjectEvent handlers, whose actions only run when the engine is idle and
-        # could still be queued when the subscriptions
-        # were removed - silently losing stderr and, with it, lock-conflict detection.
-        # Reading both streams at once also avoids a full-pipe-buffer deadlock.
-        $stdOutTask = $process.StandardOutput.ReadToEndAsync()
+        # stderr is drained in the background as a whole; stdout is read line by line below so
+        # callers can react while restic runs (e.g. show backup progress). Reading both pipes
+        # concurrently also avoids a full-pipe-buffer deadlock. (This replaces earlier
+        # Register-ObjectEvent handlers, whose queued actions could be dropped, losing stderr.)
         $stdErrTask = $process.StandardError.ReadToEndAsync()
+        $stdOutBuilder = New-Object System.Text.StringBuilder
+        $pendingLine = $process.StandardOutput.ReadLineAsync()
+        $handlerFailed = $false
 
-        # Wait in short slices rather than one blocking WaitForExit(): PowerShell only honors
-        # Ctrl+C between statements, so a single blocking call would make an hours-long backup
-        # impossible to interrupt. No limit unless -TimeoutSeconds is given.
+        # Loop until stdout reaches EOF and restic has exited. Each pass blocks for at most
+        # 250 ms: PowerShell only honors Ctrl+C between statements, so one long blocking wait
+        # would make an hours-long backup impossible to interrupt. No limit unless
+        # -TimeoutSeconds is given.
         $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
-        while (-not $process.WaitForExit(250)) {
+        while ($null -ne $pendingLine -or -not $process.HasExited) {
+            if ($null -ne $pendingLine) {
+                if ($pendingLine.Wait(250)) {
+                    $line = $pendingLine.GetAwaiter().GetResult()
+                    if ($null -eq $line) {
+                        $pendingLine = $null
+                    } else {
+                        $null = $stdOutBuilder.AppendLine($line)
+                        if ($OutputLineHandler -and -not $handlerFailed) {
+                            try {
+                                & $OutputLineHandler $line
+                            } catch {
+                                # A display problem must never abort (and thereby kill) a backup
+                                $handlerFailed = $true
+                                Write-Warning "[Tamias] Live output handling failed and was disabled for this run: $($_.Exception.Message)"
+                            }
+                        }
+                        $pendingLine = $process.StandardOutput.ReadLineAsync()
+                    }
+                }
+            } else {
+                $null = $process.WaitForExit(250)
+            }
+
             if ($TimeoutSeconds -gt 0 -and $stopwatch.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
                 throw "Restic process timed out after $TimeoutSeconds seconds and was terminated."
             }
         }
 
-        # Both pipes reach EOF once the process has exited; awaiting the read tasks guarantees
-        # the captured text is complete before anything inspects it
-        $stdOutText = $stdOutTask.GetAwaiter().GetResult()
+        # stdout is complete (EOF seen); the stderr pipe closes when restic exits
+        $stdOutText = $stdOutBuilder.ToString()
         $stdErrText = $stdErrTask.GetAwaiter().GetResult()
         $exitCode = $process.ExitCode
     }
@@ -128,10 +160,13 @@ function Invoke-ResticProcess {
         $process.Dispose()
     }
 
-    # Surface restic's output to the console after completion (stdout as host text, stderr as
-    # warnings), keeping the captured strings intact for callers that parse them
-    foreach ($line in ($stdOutText -split '\r?\n')) {
-        if ($line) { Write-Host $line }
+    # Surface restic's output to the console after completion (stdout as host text unless a
+    # handler already presented it live, stderr as warnings), keeping the captured strings
+    # intact for callers that parse them
+    if (-not $OutputLineHandler) {
+        foreach ($line in ($stdOutText -split '\r?\n')) {
+            if ($line) { Write-Host $line }
+        }
     }
     foreach ($line in ($stdErrText -split '\r?\n')) {
         if ($line) { Write-Warning $line }
