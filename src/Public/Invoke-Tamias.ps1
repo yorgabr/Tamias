@@ -78,6 +78,11 @@ function Get-TamiasVersion {
     .PARAMETER Force
     Bypasses confirmation prompts and allows overwriting existing DPAPI credential files.
 
+    .PARAMETER TimeoutSeconds
+    Maximum time in seconds a single restic run may take before it is terminated. 0 (the
+    default) means no limit, since an initial backup or a large prune can legitimately take
+    hours; set it for unattended jobs that must not run past a maintenance window.
+
     .EXAMPLE
     tamias cred-save -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
 
@@ -133,6 +138,10 @@ function Invoke-Tamias {
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [switch]$Force,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [ValidateRange(0, 2147483647)]
+        [int]$TimeoutSeconds = 0,
 
         [Parameter(Mandatory = $true, ParameterSetName = 'VersionSet')]
         [switch]$Version,
@@ -276,7 +285,7 @@ function Invoke-Tamias {
 
             Write-Host "[Tamias] Rotating repository encryption key at '$Repository'..." -ForegroundColor Cyan
             $resticInvoked = $true
-            $rotateResult = Invoke-ResticProcess -Arguments @('key', 'passwd', '--new-password-file', $newPasswordFile) -Environment $rotateEnv
+            $rotateResult = Invoke-ResticProcess -Arguments @('key', 'passwd', '--new-password-file', $newPasswordFile) -Environment $rotateEnv -TimeoutSeconds $TimeoutSeconds
         }
         catch {
             if (-not $resticInvoked) {
@@ -345,17 +354,17 @@ function Invoke-Tamias {
     switch ($Action) {
         'init' {
             Write-Host "[Tamias] Initializing repository at '$Repository'..." -ForegroundColor Cyan
-            $result = Invoke-ResticProcess -Arguments @('init') -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments @('init') -Environment $envMap -TimeoutSeconds $TimeoutSeconds
         }
         'backup' {
             if (-not $Source) { throw 'Parameter -Source is required for backup operations.' }
             $cliArgs = @('backup') + $Source
             Write-Host "[Tamias] Executing deduplicated incremental backup for: $($Source -join ', ')..." -ForegroundColor Cyan
-            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds
         }
         'verify' {
             Write-Host '[Tamias] Verifying repository structural and data integrity...' -ForegroundColor Cyan
-            $result = Invoke-ResticProcess -Arguments @('check', '--read-data-subset=1/10') -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments @('check', '--read-data-subset=1/10') -Environment $envMap -TimeoutSeconds $TimeoutSeconds
         }
         'restore' {
             if (-not $Target) { throw 'Parameter -Target is required for restore operations.' }
@@ -367,7 +376,7 @@ function Invoke-Tamias {
 
             Write-Host "[Tamias] Restoring snapshot '$SnapshotId' to target location '$Target'..." -ForegroundColor Cyan
             $cliArgs = @('restore', $SnapshotId, '--target', $Target)
-            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds
         }
         'gfs-prune' {
             if (-not ($Force -or $PSCmdlet.ShouldProcess($Repository, "Prune snapshots outside retention window (keep-daily=$KeepDaily, keep-weekly=$KeepWeekly, keep-monthly=$KeepMonthly, keep-yearly=$KeepYearly)"))) {
@@ -384,10 +393,10 @@ function Invoke-Tamias {
                 '--keep-yearly', $KeepYearly.ToString(),
                 '--prune'
             )
-            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds
         }
         'snapshots' {
-            $result = Invoke-ResticProcess -Arguments @('snapshots') -Environment $envMap
+            $result = Invoke-ResticProcess -Arguments @('snapshots') -Environment $envMap -TimeoutSeconds $TimeoutSeconds
         }
         default {
             throw "[Tamias] Action '$Action' is recognized but has no implementation."

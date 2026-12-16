@@ -78,7 +78,7 @@ tamias backup `
   -Source "C:\Data", "C:\Config"
 ```
 
-The credential file cannot be reused by another Windows user or computer. Passwords are never passed as command-line arguments. Unattended jobs cannot answer confirmation prompts, so destructive actions (`gfs-prune`, `restore`) must be given `-Force` there - see below.
+The credential file cannot be reused by another Windows user or computer. Passwords are never passed as command-line arguments. Unattended jobs cannot answer confirmation prompts, so destructive actions (`gfs-prune`, `restore`) must be given `-Force` there - see below. Runs have no time limit by default, because an initial backup can take hours; add `-TimeoutSeconds` when a job must not run past a maintenance window.
 
 ### Apply a GFS Retention Policy
 
@@ -148,6 +148,7 @@ The downloaded archive is verified with SHA256 before extraction. This keeps the
 - **Idempotency & Auto-Healing:** Detects repository lock conflicts (Restic's lock error message, or exit code 11 on Restic 0.17+) and runs `restic unlock`, which removes only stale locks - never one held by another running job. Other failures (wrong password, network errors, full disk) never trigger an unlock.
 - **Secure Credential Handling:** Accepts `SecureString` input and machine/user-bound DPAPI credential files, with a `cred-*` lifecycle (save, test, rotate, remove). Credential files are written atomically, and secrets reach Restic through environment variables rather than command-line arguments.
 - **Fluent API:** `New-Tamias` returns a chainable client that stops at the first failed, cancelled or invalid step.
+- **Interruptible, Never Orphaned:** Long runs have no time limit unless `-TimeoutSeconds` is given, and Ctrl+C or a timeout stops restic instead of leaving it running in the background. Restic never waits for console input: a missing password fails immediately instead of hanging.
 - **Native Tab Completion:** Registers dynamic completers for both `Invoke-Tamias` and the `tamias` alias.
 
 ## Installation Guide

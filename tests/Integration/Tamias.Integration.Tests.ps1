@@ -276,4 +276,31 @@ Describe 'Invoke-ResticProcess against a real child process' -Skip:([System.Envi
         $result.StdOut | Should -Match 'captured-out'
         $result.StdErr | Should -Match 'captured-err'
     }
+
+    It 'Closes stdin so a child that reads input continues instead of waiting for a prompt' {
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return $env:ComSpec }
+
+        # 'set /p' reads a line from stdin; with stdin closed it returns at once, just as restic
+        # fails at once on a missing password. The timeout only turns a regression into a
+        # failure instead of a hang.
+        $result = InModuleScope -ModuleName 'Tamias' {
+            Invoke-ResticProcess -Arguments @('/c', 'set /p unused=& echo after-input') -TimeoutSeconds 30 3>$null 6>$null
+        }
+
+        $result.StdOut | Should -Match 'after-input'
+    }
+
+    It 'Terminates the child when -TimeoutSeconds elapses' {
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return $env:ComSpec }
+
+        $elapsed = Measure-Command {
+            {
+                InModuleScope -ModuleName 'Tamias' {
+                    Invoke-ResticProcess -Arguments @('/c', 'ping -n 30 127.0.0.1 >nul') -TimeoutSeconds 2 3>$null 6>$null
+                }
+            } | Should -Throw -ExpectedMessage '*timed out after 2 seconds*'
+        }
+
+        $elapsed.TotalSeconds | Should -BeLessThan 15
+    }
 }

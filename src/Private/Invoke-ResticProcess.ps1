@@ -13,7 +13,8 @@
     Hashtable containing environment variables (e.g., RESTIC_REPOSITORY, RESTIC_PASSWORD).
 
     .PARAMETER TimeoutSeconds
-    Maximum time to wait for the subprocess before forcibly terminating it. Defaults to 3600 (1 hour).
+    Maximum time to wait before terminating restic. 0 (the default) means no limit: an initial
+    backup or a large prune can legitimately run for hours. Ctrl+C always stops restic cleanly.
 
     .PARAMETER SuppressAutoUnlock
     Internal recursion guard: prevents an unlock retry from itself triggering another unlock attempt.
@@ -31,7 +32,8 @@ function Invoke-ResticProcess {
         [hashtable]$Environment = @{},
 
         [Parameter(Mandatory = $false)]
-        [int]$TimeoutSeconds = 3600,
+        [ValidateRange(0, 2147483647)]
+        [int]$TimeoutSeconds = 0,
 
         [Parameter(Mandatory = $false)]
         [switch]$SuppressAutoUnlock
@@ -45,6 +47,7 @@ function Invoke-ResticProcess {
     $pinfo.UseShellExecute = $false
     $pinfo.RedirectStandardOutput = $true
     $pinfo.RedirectStandardError = $true
+    $pinfo.RedirectStandardInput = $true
     $pinfo.CreateNoWindow = $true
 
     # restic writes UTF-8; .NET Framework would otherwise decode the pipes with the OEM code
@@ -72,6 +75,7 @@ function Invoke-ResticProcess {
 
     $process = New-Object System.Diagnostics.Process
     $process.StartInfo = $pinfo
+    $started = $false
 
     try {
         $started = $process.Start()
@@ -79,25 +83,26 @@ function Invoke-ResticProcess {
             throw 'Failed to spawn restic process.'
         }
 
+        # Tamias never answers restic interactively. With stdin closed, a missing password makes
+        # restic fail at once (empty password) instead of blocking forever on a prompt nobody sees
+        $process.StandardInput.Close()
+
         # Drain both pipes concurrently from the start. This replaces the previous
-        # Register-ObjectEvent handlers, whose actions only run when the engine is idle (not
-        # during the blocking wait below) and could still be queued when the subscriptions
+        # Register-ObjectEvent handlers, whose actions only run when the engine is idle and
+        # could still be queued when the subscriptions
         # were removed - silently losing stderr and, with it, lock-conflict detection.
         # Reading both streams at once also avoids a full-pipe-buffer deadlock.
         $stdOutTask = $process.StandardOutput.ReadToEndAsync()
         $stdErrTask = $process.StandardError.ReadToEndAsync()
 
-        # Bound the wait: an unresponsive or hung restic process (e.g. blocked on an unexpected
-        # interactive prompt, or a network share that stopped responding) must not hang the
-        # calling pipeline forever
-        $exited = $process.WaitForExit($TimeoutSeconds * 1000)
-        if (-not $exited) {
-            try {
-                $process.Kill()
-            } catch {
-                Write-Warning "Failed to terminate timed-out restic process: $($_.Exception.Message)"
+        # Wait in short slices rather than one blocking WaitForExit(): PowerShell only honors
+        # Ctrl+C between statements, so a single blocking call would make an hours-long backup
+        # impossible to interrupt. No limit unless -TimeoutSeconds is given.
+        $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+        while (-not $process.WaitForExit(250)) {
+            if ($TimeoutSeconds -gt 0 -and $stopwatch.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                throw "Restic process timed out after $TimeoutSeconds seconds and was terminated."
             }
-            throw "Restic process timed out after $TimeoutSeconds seconds and was terminated."
         }
 
         # Both pipes reach EOF once the process has exited; awaiting the read tasks guarantees
@@ -107,6 +112,19 @@ function Invoke-ResticProcess {
         $exitCode = $process.ExitCode
     }
     finally {
+        # Reached on timeout, on Ctrl+C (pipeline stop) and on any other error: never leave
+        # restic running in the background, still holding the repository lock. restic treats
+        # the lock of a dead process as stale at once on the same host (after 30 minutes from
+        # other hosts), so 'restic unlock' - and this function's auto-unlock on the next
+        # run - can clear it.
+        if ($started -and -not $process.HasExited) {
+            try {
+                $process.Kill()
+                $null = $process.WaitForExit(5000)
+            } catch {
+                Write-Warning "Failed to terminate restic process: $($_.Exception.Message)"
+            }
+        }
         $process.Dispose()
     }
 

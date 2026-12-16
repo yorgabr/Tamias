@@ -210,6 +210,21 @@ Describe 'Tamias Module Core Test Suite' {
             }
         }
 
+        It 'Runs restic with no time limit by default' {
+            # A fixed limit killed long initial backups and prunes; 0 means unlimited
+            Invoke-Tamias -Action 'backup' -Repository 'C:\TestRepo' -Password $script:TestPassword -Source 'C:\Data'
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+                $TimeoutSeconds -eq 0
+            }
+        }
+
+        It 'Forwards -TimeoutSeconds to restic' {
+            Invoke-Tamias -Action 'backup' -Repository 'C:\TestRepo' -Password $script:TestPassword -Source 'C:\Data' -TimeoutSeconds 7200
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+                $TimeoutSeconds -eq 7200
+            }
+        }
+
         It 'Never passes the password as a bare CLI argument (regression: credentials must travel via environment only)' {
             $secret = New-TestSecureString -PlainText 'SuperSecretValue'
             Invoke-Tamias -Action 'init' -Repository 'C:\TestRepo' -Password $secret
