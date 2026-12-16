@@ -318,3 +318,40 @@ Describe 'Get-ResticBinary' {
         Test-Path -LiteralPath (Join-Path -Path $script:BinDir -ChildPath 'restic.exe') | Should -BeFalse
     }
 }
+
+Describe 'Remove-StaleTamiasSecretTempFile' {
+    BeforeEach {
+        $script:SecretDir = Join-Path -Path $TestDrive -ChildPath ("secrets-{0}" -f [Guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path $script:SecretDir -ItemType Directory -Force
+    }
+
+    It 'Removes only abandoned leftovers and keeps recent or unrelated files' {
+        $old = Join-Path -Path $script:SecretDir -ChildPath '.tamias-old.secret.tmp'
+        $recent = Join-Path -Path $script:SecretDir -ChildPath '.tamias-recent.secret.tmp'
+        $unrelated = Join-Path -Path $script:SecretDir -ChildPath 'repo.cred.xml'
+        foreach ($file in @($old, $recent, $unrelated)) {
+            [System.IO.File]::WriteAllText($file, 'content')
+        }
+        # Only the old leftover is past the 2-hour default; an old file with another name must survive
+        (Get-Item -LiteralPath $old).LastWriteTime = (Get-Date).AddHours(-3)
+        (Get-Item -LiteralPath $unrelated).LastWriteTime = (Get-Date).AddDays(-30)
+
+        $removed = InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $script:SecretDir } {
+            param($Dir)
+            Remove-StaleTamiasSecretTempFile -Directory $Dir
+        }
+
+        $removed | Should -Be 1
+        Test-Path -LiteralPath $old | Should -BeFalse
+        Test-Path -LiteralPath $recent | Should -BeTrue
+        Test-Path -LiteralPath $unrelated | Should -BeTrue
+    }
+
+    It 'Returns 0 when the directory does not exist' {
+        $missing = Join-Path -Path $TestDrive -ChildPath 'does-not-exist'
+        InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $missing } {
+            param($Dir)
+            Remove-StaleTamiasSecretTempFile -Directory $Dir
+        } | Should -Be 0
+    }
+}

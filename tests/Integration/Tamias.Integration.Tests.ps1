@@ -150,6 +150,26 @@ Describe 'DPAPI Credential Lifecycle (CLI)' {
         }
     }
 
+    It 'Removes an abandoned plain-text password file before rotating, with a warning' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = 'saved new key'; StdErr = '' }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return 'C:\Mock\restic.exe' }
+
+        $credPath = Join-Path -Path $TestDrive -ChildPath 'rotate-leftover\repo.cred.xml'
+        Invoke-Tamias -Action 'cred-save' -PasswordFile $credPath -Password (New-TestSecureString -PlainText 'OldKey123') -Force
+
+        # Simulate a previous cred-rotate killed before its finally block could run
+        $leftover = Join-Path -Path (Split-Path -Parent $credPath) -ChildPath '.tamias-abandoned.secret.tmp'
+        [System.IO.File]::WriteAllText($leftover, 'PlainTextFromAKilledRotation')
+        (Get-Item -LiteralPath $leftover).LastWriteTime = (Get-Date).AddHours(-3)
+
+        $null = Invoke-Tamias -Action 'cred-rotate' -Repository 'C:\TestRepo' -PasswordFile $credPath -NewPassword (New-TestSecureString -PlainText 'NewKey456') -Force -WarningAction SilentlyContinue -WarningVariable rotateWarnings
+
+        Test-Path -LiteralPath $leftover | Should -BeFalse
+        ($rotateWarnings | Out-String) | Should -Match 'leftover plain-text password'
+    }
+
     It 'Rejects a new password with leading or trailing whitespace before touching the repository' {
         # restic applies strings.TrimSpace to --new-password-file, so such a password would leave
         # the repository key and the saved credential out of sync

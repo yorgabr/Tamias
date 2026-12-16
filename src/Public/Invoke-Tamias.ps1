@@ -252,6 +252,13 @@ function Invoke-Tamias {
         }
         $pendingPath = "$effectiveCredPath.pending"
 
+        # A rotation killed outright (no finally block) can leave the new password on disk in
+        # plain text; clear abandoned leftovers before creating a new one
+        $removedLeftovers = Remove-StaleTamiasSecretTempFile -Directory $credDirectory
+        if ($removedLeftovers -gt 0) {
+            Write-Warning "[Tamias] Removed $removedLeftovers leftover plain-text password file(s) from an interrupted cred-rotate in '$credDirectory'."
+        }
+
         # Stage the new credential (DPAPI-encrypted) BEFORE touching the repository: if anything
         # fails after restic has switched keys, the new password is still recorded on disk
         $null = Save-TamiasCredentialFile -Path $pendingPath -SecurePassword $nextSecure -Force

@@ -207,7 +207,7 @@ tamias cred-rotate -Repository "D:\Backups\CorporateRepo"
 tamias cred-remove
 ```
 
-`cred-rotate` stages the new credential next to the current one (`repo.cred.xml.pending`) before touching the repository, passes the new password to `restic key passwd` through a short-lived file readable only by your user, and replaces the saved credential only after Restic accepts the change. If anything fails midway, both credentials stay on disk and the error says where each one is. New passwords cannot start or end with whitespace, because Restic trims it when reading the new password.
+`cred-rotate` stages the new credential next to the current one (`repo.cred.xml.pending`) before touching the repository, passes the new password to `restic key passwd` through a short-lived file readable only by your user, and replaces the saved credential only after Restic accepts the change. If anything fails midway, both credentials stay on disk and the error says where each one is. If the process is killed outright, the short-lived plain-text file can survive; the next `cred-rotate` deletes such leftovers once they are more than two hours old, with a warning. New passwords cannot start or end with whitespace, because Restic trims it when reading the new password.
 
 ## CLI Quickstart & Subcommands
 

@@ -277,3 +277,57 @@ function Remove-TamiasCredentialFile {
 
     Remove-Item -Path $Path -Force
 }
+<#
+    .SYNOPSIS
+    Deletes plain-text password files left behind by an interrupted cred-rotate.
+
+    .DESCRIPTION
+    Files created by New-TamiasSecretTempFile are deleted in a finally block, which does not
+    run when the process is killed outright, so a plain-text password can be left on disk.
+    Only leftovers older than -MinimumAge are removed: a younger file may belong to a rotation
+    still running in another session (restic is given up to an hour), and deleting it would
+    make that rotation fail.
+
+    .PARAMETER Directory
+    The credential file's directory, where New-TamiasSecretTempFile creates its files.
+
+    .PARAMETER MinimumAge
+    How old a leftover must be before it is considered abandoned. Defaults to 2 hours.
+
+    .OUTPUTS
+    [System.Int32] Number of files removed.
+#>
+function Remove-StaleTamiasSecretTempFile {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Directory,
+
+        [Parameter(Mandatory = $false)]
+        [timespan]$MinimumAge = (New-TimeSpan -Hours 2)
+    )
+
+    $fullDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Directory)
+    if (-not (Test-Path -LiteralPath $fullDirectory -PathType Container)) {
+        return 0
+    }
+
+    $cutoff = (Get-Date) - $MinimumAge
+    $staleFiles = @(
+        Get-ChildItem -LiteralPath $fullDirectory -Filter '.tamias-*.secret.tmp' -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.LastWriteTime -lt $cutoff }
+    )
+
+    $removed = 0
+    foreach ($file in $staleFiles) {
+        try {
+            Remove-Item -LiteralPath $file.FullName -Force -ErrorAction Stop
+            $removed++
+        }
+        catch {
+            Write-Warning "[Tamias] Could not remove leftover plain-text password file '$($file.FullName)': $($_.Exception.Message)"
+        }
+    }
+
+    return $removed
+}
