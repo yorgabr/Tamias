@@ -134,3 +134,42 @@ function Write-TamiasResticJsonLine {
         }
     }
 }
+
+<#
+    .SYNOPSIS
+    Returns the summary message of a 'restic backup --json' run, or nothing when there is none.
+
+    .DESCRIPTION
+    restic prints the summary (with snapshot_id) only after the snapshot was saved, so its
+    presence tells "saved, but incomplete" (exit code 3) apart from a backup that saved nothing.
+
+    .PARAMETER StdOut
+    The complete stdout of the backup run.
+#>
+function Get-ResticBackupSummary {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [AllowEmptyString()]
+        [string]$StdOut
+    )
+
+    if ([string]::IsNullOrEmpty($StdOut)) {
+        return
+    }
+
+    foreach ($line in ($StdOut -split '\r?\n')) {
+        if ($line -notmatch '^\s*\{') {
+            continue
+        }
+        try {
+            $message = $line | ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            continue
+        }
+        if ($message.PSObject.Properties['message_type'] -and $message.message_type -eq 'summary' -and
+            $message.PSObject.Properties['snapshot_id'] -and $message.snapshot_id) {
+            return $message
+        }
+    }
+}

@@ -666,6 +666,20 @@ function Invoke-Tamias {
         return
     }
 
+    # restic exit code 3: the snapshot WAS saved, but some files (or, from restic 0.19 on, some
+    # source paths) could not be read. That is a warning, not a failure: the result keeps
+    # ExitCode 3 and gains Incomplete = $true and the SnapshotId
+    if ($Action -eq 'backup' -and $result.ExitCode -eq 3) {
+        $backupSummary = Get-ResticBackupSummary -StdOut $result.StdOut
+        if ($backupSummary) {
+            $snapshotId = [string]$backupSummary.snapshot_id
+            $result | Add-Member -NotePropertyName 'Incomplete' -NotePropertyValue $true -Force
+            $result | Add-Member -NotePropertyName 'SnapshotId' -NotePropertyValue $snapshotId -Force
+            Write-Warning "[Tamias] Snapshot $($snapshotId.Substring(0, [Math]::Min(8, $snapshotId.Length))) was saved, but restic could not read everything (see the warnings above), so it is incomplete."
+            return $result
+        }
+    }
+
     if ($result.ExitCode -ne 0) {
         Write-Error "[Tamias] Action '$Action' failed with exit code $($result.ExitCode)."
         if ($Action -in @('snapshots', 'ls')) {

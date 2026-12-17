@@ -445,7 +445,10 @@ function Assert-TamiasFluentResult {
         throw "[Tamias] $Operation() was cancelled or produced no result; the remaining chained operations were not run."
     }
 
-    if ($Result.PSObject.Properties['ExitCode'] -and $Result.ExitCode -ne 0) {
+    # An incomplete backup (snapshot saved, some files unreadable) was already reported as a
+    # warning and the snapshot exists, so the chain may go on (e.g. to GfsPrune)
+    $incomplete = $Result.PSObject.Properties['Incomplete'] -and $Result.Incomplete
+    if ($Result.PSObject.Properties['ExitCode'] -and $Result.ExitCode -ne 0 -and -not $incomplete) {
         $detail = if ($Result.StdErr) { " restic reported: $($Result.StdErr.Trim())" } else { '' }
         throw "[Tamias] $Operation() failed with exit code $($Result.ExitCode); the remaining chained operations were not run.$detail"
     }

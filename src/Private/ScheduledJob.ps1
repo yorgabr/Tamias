@@ -71,7 +71,9 @@ function Get-TamiasLogDirectory {
     .DESCRIPTION
     The script imports Tamias by name (so module upgrades apply automatically), runs the backup
     and optionally a GFS prune, records everything in a per-run transcript, keeps the 30 most
-    recent logs, and exits with 1 on any failure so Task Scheduler's "Last Run Result" shows it.
+    recent logs, and exits with 1 on any failure - or 2 when the snapshot was saved but is
+    incomplete - so Task Scheduler's "Last Run Result" shows it. An incomplete backup still
+    runs the prune.
 
     Every value is embedded as a single-quoted literal (ConvertTo-PowerShellLiteral), and the
     file is written as UTF-8 WITH a BOM: Windows PowerShell 5.1 reads BOM-less scripts as ANSI,
@@ -206,12 +208,15 @@ $null = New-Item -Path $logDirectory -ItemType Directory -Force
 $logFile = Join-Path -Path $logDirectory -ChildPath ('{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
 $null = Start-Transcript -Path $logFile
 $failed = $false
+$incomplete = $false
 try {
     Import-Module -Name Tamias -ErrorAction Stop
 
     $backup = Invoke-Tamias -Action backup -Repository __REPOSITORY__ -Source __SOURCE____EXCLUDE__ -PasswordFile __PASSWORDFILE____TIMEOUT__
-    if ($null -eq $backup -or $backup.ExitCode -ne 0) {
+    if ($null -eq $backup -or ($backup.ExitCode -ne 0 -and -not $backup.Incomplete)) {
         $failed = $true
+    } elseif ($backup.Incomplete) {
+        $incomplete = $true
     }
 __PRUNE__
 }
@@ -229,9 +234,13 @@ Get-ChildItem -LiteralPath $logDirectory -Filter '*.log' |
     Select-Object -Skip 30 |
     Remove-Item -Force -ErrorAction SilentlyContinue
 
-# A non-zero exit code becomes the task's "Last Run Result" in Task Scheduler
+# The exit code becomes the task's "Last Run Result" in Task Scheduler:
+# 1 = failed, 2 = snapshot saved but incomplete (some files could not be read)
 if ($failed) {
     exit 1
+}
+if ($incomplete) {
+    exit 2
 }
 exit 0
 '@
@@ -417,7 +426,8 @@ function Unregister-TamiasScheduledJob {
 
     .OUTPUTS
     Tamias.ScheduledJob objects: Name, State, NextRunTime, LastRunTime, LastTaskResult,
-    TaskName, ScriptPath, LogDirectory. LastTaskResult 0 means success; 267011 (0x41303)
+    TaskName, ScriptPath, LogDirectory. LastTaskResult 0 means success, 1 failure, 2 a saved
+    but incomplete snapshot; 267011 (0x41303)
     means the task has not run yet.
 #>
 function Get-TamiasScheduledJob {

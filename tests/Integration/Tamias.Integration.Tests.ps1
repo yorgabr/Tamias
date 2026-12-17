@@ -316,6 +316,23 @@ Describe 'Fluent Builder Interface (New-Tamias)' {
         }
     }
 
+    It 'Continues the chain after an incomplete backup, but not after a failed one' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -ParameterFilter { $Action -eq 'backup' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 3; StdOut = ''; StdErr = ''; Incomplete = $true; SnapshotId = 'abc' }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -ParameterFilter { $Action -eq 'verify' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        { $null = (New-Tamias -Repository 'C:\FluentRepo').Backup(@('C:\Data')).Verify() } | Should -Not -Throw
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter { $Action -eq 'verify' }
+
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -ParameterFilter { $Action -eq 'backup' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 3; StdOut = ''; StdErr = 'Fatal: unable to save snapshot' }
+        }
+        { (New-Tamias -Repository 'C:\FluentRepo').Backup(@('C:\Data')).Verify() } | Should -Throw -ExpectedMessage '*Backup() failed with exit code 3*'
+    }
+
     It 'Forwards WithTimeout() to every repository step, and nothing without it' {
         Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
             [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }

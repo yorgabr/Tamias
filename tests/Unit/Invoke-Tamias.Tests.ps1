@@ -388,6 +388,39 @@ Describe 'Tamias Module Core Test Suite' {
             $capturedError.Count | Should -BeGreaterThan 0
             $capturedError[0].Exception.Message | Should -Match 'failed with exit code 1'
         }
+
+        It 'Reports a saved but incomplete backup (exit code 3 with a summary) as a warning, not an error' {
+            Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+                [PSCustomObject]@{
+                    ExitCode = 3
+                    StdOut   = '{"message_type":"error","error":{"message":"access denied"},"during":"archival","item":"C:\\Data\\open.pst"}' + "`n" +
+                               '{"message_type":"summary","files_new":1,"files_changed":0,"files_unmodified":5,"data_added":10,"total_duration":1.5,"snapshot_id":"0123456789abcdef0123"}'
+                    StdErr   = ''
+                }
+            }
+
+            $secure = New-TestSecureString -PlainText 'Pass'
+            $output = Invoke-Tamias -Action 'backup' -Repository 'C:\TestRepo' -Password $secure -Source 'C:\Data' -ErrorVariable capturedError 3>&1 6>$null
+            $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message })
+            $result = @($output | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })[-1]
+
+            $capturedError.Count | Should -Be 0
+            $result.ExitCode | Should -Be 3
+            $result.Incomplete | Should -BeTrue
+            $result.SnapshotId | Should -Be '0123456789abcdef0123'
+            ($warnings -join ' ') | Should -Match 'Snapshot 01234567 was saved.*incomplete'
+        }
+
+        It 'Still reports exit code 3 as a failure when no snapshot was saved' {
+            Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+                [PSCustomObject]@{ ExitCode = 3; StdOut = ''; StdErr = 'Fatal: unable to save snapshot' }
+            }
+
+            $secure = New-TestSecureString -PlainText 'Pass'
+            $result = Invoke-Tamias -Action 'backup' -Repository 'C:\TestRepo' -Password $secure -Source 'C:\Data' -ErrorAction SilentlyContinue -ErrorVariable capturedError 6>$null
+            $capturedError[0].Exception.Message | Should -Match 'failed with exit code 3'
+            $result.PSObject.Properties['Incomplete'] | Should -BeNullOrEmpty
+        }
     }
 }
 
@@ -700,6 +733,30 @@ Describe 'ConvertFrom-ResticSnapshotPath' {
     }
 }
 
+Describe 'Get-ResticBackupSummary' {
+    It 'Finds the summary among status lines, other JSON and plain text' {
+        $stdout = "plain text`n" + '{"message_type":"status","percent_done":0.5}' + "`n" + '{"message_type":"summary","snapshot_id":"abc123"}'
+        $summary = InModuleScope -ModuleName 'Tamias' -Parameters @{ Text = $stdout } {
+            param($Text)
+            Get-ResticBackupSummary -StdOut $Text
+        }
+        $summary.snapshot_id | Should -Be 'abc123'
+    }
+
+    It 'Returns nothing without a summary that names a snapshot' -TestCases @(
+        @{ Text = '' }
+        @{ Text = '{"message_type":"status","percent_done":1}' }
+        @{ Text = '{"message_type":"summary","files_restored":3}' }
+        @{ Text = '{ broken json' }
+    ) {
+        param($Text)
+        InModuleScope -ModuleName 'Tamias' -Parameters @{ Text = $Text } {
+            param($Text)
+            Get-ResticBackupSummary -StdOut $Text
+        } | Should -BeNullOrEmpty
+    }
+}
+
 Describe 'ConvertFrom-ResticTimestamp' {
     It 'Parses nanosecond timestamps by truncating to .NET precision' {
         InModuleScope -ModuleName 'Tamias' {
@@ -759,6 +816,9 @@ Describe 'New-TamiasJobScript' {
         $content | Should -Match ([regex]::Escape("'C:\Data\it''s', 'C:\Other'"))
         $content | Should -Match ([regex]::Escape("-Exclude @('*.tmp')"))
         $content | Should -Not -Match 'gfs-prune'
+        # Task Scheduler sees 2 for a saved but incomplete snapshot, 1 for a failure
+        $content | Should -Match 'exit 2'
+        $content | Should -Match '-not \$backup\.Incomplete'
         $content | Should -Not -Match 'TimeoutSeconds'
         # Each job logs to its own folder, so rotating its logs never touches another job's
         $content | Should -Match ([regex]::Escape((Join-Path -Path $script:LogDir -ChildPath 'Nightly')))
