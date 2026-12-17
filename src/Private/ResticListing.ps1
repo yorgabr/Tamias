@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Converts a path from restic's snapshot form back to a Windows path.
 

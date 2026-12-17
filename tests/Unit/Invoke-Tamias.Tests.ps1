@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Unit testing specification suite for Tamias using Pester 5+.
 #>
@@ -968,5 +968,50 @@ Describe 'Scheduled job management' {
         It 'Returns nothing when no job is scheduled' {
             @(Invoke-Tamias -Action 'schedules').Count | Should -Be 0
         }
+    }
+}
+
+Describe 'Tab completion' {
+    BeforeEach {
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ScheduledTask' -MockWith {
+            [PSCustomObject]@{ TaskName = 'Tamias - Weekly Projects'; TaskPath = '\' }
+            [PSCustomObject]@{ TaskName = 'Tamias - Nightly'; TaskPath = '\' }
+            [PSCustomObject]@{ TaskName = 'SomeoneElse'; TaskPath = '\' }
+        }
+    }
+
+    It 'Completes action names natively from the -Action ValidateSet, also through the alias' -TestCases @(
+        @{ Line = 'Invoke-Tamias sched' }
+        @{ Line = 'tamias sched' }
+    ) {
+        param($Line)
+        $completion = TabExpansion2 -inputScript $Line -cursorColumn $Line.Length
+        $texts = @($completion.CompletionMatches | ForEach-Object { $_.CompletionText })
+        $texts | Should -Contain 'schedule'
+        $texts | Should -Contain 'schedules'
+    }
+
+    It 'Completes -JobName with the scheduled Tamias jobs only' -TestCases @(
+        @{ Line = 'Invoke-Tamias unschedule -JobName ' }
+        @{ Line = 'tamias unschedule -JobName ' }
+    ) {
+        param($Line)
+        $completion = TabExpansion2 -inputScript $Line -cursorColumn $Line.Length
+        $texts = @($completion.CompletionMatches | ForEach-Object { $_.CompletionText })
+        $texts | Should -Be @('Nightly', "'Weekly Projects'")
+    }
+
+    It 'Filters by what was typed, with or without an opening quote' -TestCases @(
+        @{ Word = 'Ni'; Expected = @('Nightly') }
+        @{ Word = "'We"; Expected = @("'Weekly Projects'") }
+        @{ Word = 'x'; Expected = @() }
+    ) {
+        param($Word, $Expected)
+        $texts = InModuleScope -ModuleName 'Tamias' -Parameters @{ Word = $Word } {
+            param($Word)
+            @(Get-TamiasJobNameCompletion -WordToComplete $Word | ForEach-Object { $_.CompletionText })
+        }
+        # Joined, because an empty array piped into Should arrives as no input at all
+        (@($texts) -join '|') | Should -Be (@($Expected) -join '|')
     }
 }

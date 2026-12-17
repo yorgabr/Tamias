@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Executes Restic subprocesses securely, capturing STDOUT/STDERR and handling stale repository locks.
 

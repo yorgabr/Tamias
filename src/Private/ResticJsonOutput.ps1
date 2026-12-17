@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Formats a byte count as a short human-readable size (B, KiB, MiB, GiB, TiB).
 

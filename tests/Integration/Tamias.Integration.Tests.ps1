@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Integration test suite for Tamias using Pester 5+.
 

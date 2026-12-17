@@ -1,31 +1,72 @@
 ﻿<#
     .SYNOPSIS
-    Registers dynamic tab-completion for the tamias command and its alias.
+    Returns tab-completion results for -JobName: the names of the current user's Tamias
+    scheduled jobs.
+
+    .DESCRIPTION
+    Everything else about Invoke-Tamias completes natively from its own metadata, with nothing
+    to keep in sync by hand: action names from the -Action ValidateSet (also positionally, as in
+    'tamias sch<Tab>'), parameter names, and -DaysOfWeek values from the DayOfWeek enum. Job
+    names are the one value PowerShell cannot know, so they are read from Task Scheduler.
+
+    .PARAMETER WordToComplete
+    What has been typed so far, possibly with an opening quote.
+
+    .OUTPUTS
+    [System.Management.Automation.CompletionResult] One per matching job, quoted when the name
+    contains spaces.
+#>
+function Get-TamiasJobNameCompletion {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [AllowEmptyString()]
+        [string]$WordToComplete = ''
+    )
+
+    # Task Scheduler cmdlets exist on Windows 8 / Server 2012 and later only
+    if (-not (Get-Command -Name 'Get-ScheduledTask' -ErrorAction SilentlyContinue)) {
+        return
+    }
+
+    $prefix = Get-TamiasScheduledTaskName -JobName ''
+    $typed = $WordToComplete.Trim("'", '"')
+
+    $names = @(Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue |
+            Where-Object { $_ -and $_.TaskName -and $_.TaskName.StartsWith($prefix) } |
+            ForEach-Object { $_.TaskName.Substring($prefix.Length) } |
+            Where-Object { $_ -like "$typed*" } |
+            Sort-Object)
+
+    foreach ($name in $names) {
+        $completionText = if ($name -match '\s') { "'" + $name.Replace("'", "''") + "'" } else { $name }
+        [System.Management.Automation.CompletionResult]::new($completionText, $name, 'ParameterValue', "Scheduled job '$name'")
+    }
+}
+
+<#
+    .SYNOPSIS
+    Registers the -JobName tab completer for Invoke-Tamias and its tamias alias.
+
+    .DESCRIPTION
+    A completer must be registered per parameter (-ParameterName): one registered without it is
+    only consulted for native executables, never for a PowerShell function.
 #>
 function Register-TamiasArgumentCompleter {
     [CmdletBinding()]
     param()
 
-    $scriptBlock = {
-        param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
-
-        $subCommands = @('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'ls', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove', 'schedule', 'unschedule', 'schedules')
-        $switches = @('-Repository', '-Password', '-NewPassword', '-PasswordFile', '-Source', '-Exclude', '-Include', '-Path', '-Recurse', '-Target', '-SnapshotId', '-KeepDaily', '-KeepWeekly', '-KeepMonthly', '-KeepYearly', '-Version', '-Help', '-Force', '-TimeoutSeconds', '-JobName', '-At', '-DaysOfWeek', '-PruneAfterBackup')
-
-        $elements = $commandAst.CommandElements
-        if ($elements.Count -eq 2 -and $wordToComplete -ne '') {
-            $subCommands | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
-                [System.Management.Automation.CompletionResult]::new($_, $_, 'Method', "Subcommand $_")
-            }
-        } else {
-            $switches | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
-                [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterName', "Parameter $_")
-            }
-        }
+    if (-not (Get-Command -Name 'Register-ArgumentCompleter' -ErrorAction SilentlyContinue)) {
+        return
     }
 
-    if (Get-Command -Name 'Register-ArgumentCompleter' -ErrorAction SilentlyContinue) {
-        Register-ArgumentCompleter -CommandName 'Invoke-Tamias' -ScriptBlock $scriptBlock
-        Register-ArgumentCompleter -CommandName 'tamias' -ScriptBlock $scriptBlock
+    # Defined inside the module, so it can call the module's private functions when it runs
+    $jobNameCompleter = {
+        param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
+        Get-TamiasJobNameCompletion -WordToComplete $wordToComplete
+    }
+
+    foreach ($command in @('Invoke-Tamias', 'tamias')) {
+        Register-ArgumentCompleter -CommandName $command -ParameterName 'JobName' -ScriptBlock $jobNameCompleter
     }
 }

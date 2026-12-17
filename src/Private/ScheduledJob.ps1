@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Quotes a value as a PowerShell single-quoted string literal.
 

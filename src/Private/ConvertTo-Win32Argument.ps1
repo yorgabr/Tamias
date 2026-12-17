@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Quotes a single command-line argument following the Win32 CommandLineToArgvW rules.
 

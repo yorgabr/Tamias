@@ -1,4 +1,4 @@
-# Minimum versions of the development dependencies - the single source of truth read by both
+﻿# Minimum versions of the development dependencies - the single source of truth read by both
 # tools/Initialize-DevEnvironment.ps1 (what to install) and tamias.build.ps1 (what to load).
 @{
     # Run.Throw, which tamias.build.ps1 relies on to fail the build on test failures, was added

@@ -192,7 +192,7 @@ The downloaded archive is verified with SHA256 before extraction. This keeps the
 - **Live Progress:** `backup` and `restore` run Restic with `--json` and show a progress bar (`Write-Progress`) with percentage, files, bytes and time remaining, raise unreadable-file errors as warnings the moment they happen, and finish with a one-line summary (snapshot ID, new/changed files, data added). The raw JSON lines remain available in the returned object's `StdOut`.
 - **Interruptible, Never Orphaned:** Long runs have no time limit unless `-TimeoutSeconds` is given, and Ctrl+C or a timeout stops restic instead of leaving it running in the background. Restic never waits for console input: a missing password fails immediately instead of hanging.
 - **Scheduled Backups without Admin:** `tamias schedule` registers a per-user Task Scheduler job (backup, optional GFS prune, per-run logs) after checking the credential, installation and execution policy it will depend on; `schedules` and `unschedule` manage it.
-- **Native Tab Completion:** Registers dynamic completers for both `Invoke-Tamias` and the `tamias` alias.
+- **Tab Completion:** Actions (`tamias sch<Tab>`), parameters and `-DaysOfWeek` values complete from the command's own definition, so they never fall out of date; `-JobName` completes with your scheduled Tamias jobs. Works for both `Invoke-Tamias` and the `tamias` alias.
 
 ## Installation Guide
 

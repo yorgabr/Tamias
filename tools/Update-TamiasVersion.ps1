@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Calculates the next SemVer version from Conventional Commit history and tags a commit
     with it.
