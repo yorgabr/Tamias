@@ -427,7 +427,10 @@ Describe 'Get-ResticBinary' {
         # restic install; a unique folder per test keeps cached/not-cached cases independent
         $script:OriginalLocalAppData = $env:LOCALAPPDATA
         $env:LOCALAPPDATA = Join-Path -Path $TestDrive -ChildPath ("lad-{0}" -f [Guid]::NewGuid().ToString('N'))
-        $script:BinDir = Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Tamias\bin'
+        $script:BinRoot = Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Tamias\bin'
+        $script:PinnedVersion = InModuleScope -ModuleName 'Tamias' { $script:TamiasResticVersion }
+        $script:PinnedHash = InModuleScope -ModuleName 'Tamias' { $script:TamiasResticSha256 }
+        $script:BinDir = Join-Path -Path $script:BinRoot -ChildPath $script:PinnedVersion
 
         # Pretend restic is not on PATH (it may well be on a developer machine)
         Mock -ModuleName 'Tamias' -CommandName 'Get-Command' -ParameterFilter { $Name -eq 'restic.exe' } -MockWith { $null }
@@ -435,6 +438,11 @@ Describe 'Get-ResticBinary' {
 
     AfterEach {
         $env:LOCALAPPDATA = $script:OriginalLocalAppData
+    }
+
+    It 'Pins a plain version together with a full SHA256' {
+        $script:PinnedVersion | Should -Match '^\d+\.\d+\.\d+$'
+        $script:PinnedHash | Should -Match '^[0-9A-F]{64}$'
     }
 
     It 'Returns restic from PATH without downloading anything' {
@@ -447,7 +455,7 @@ Describe 'Get-ResticBinary' {
         Should -Invoke -ModuleName 'Tamias' -CommandName 'New-Object' -ParameterFilter { $TypeName -eq 'System.Net.WebClient' } -Times 0 -Exactly
     }
 
-    It 'Returns the cached per-user binary without downloading again' {
+    It 'Returns the cached binary of the pinned version without downloading again' {
         $null = New-Item -Path $script:BinDir -ItemType Directory -Force
         $cachedExe = Join-Path -Path $script:BinDir -ChildPath 'restic.exe'
         [System.IO.File]::WriteAllText($cachedExe, 'cached')
@@ -455,6 +463,46 @@ Describe 'Get-ResticBinary' {
 
         InModuleScope -ModuleName 'Tamias' { Get-ResticBinary } | Should -Be $cachedExe
         Should -Invoke -ModuleName 'Tamias' -CommandName 'New-Object' -ParameterFilter { $TypeName -eq 'System.Net.WebClient' } -Times 0 -Exactly
+    }
+
+    It 'Installs the pinned version over an older cached one and removes the old binaries' {
+        # Binaries left by older Tamias versions: the pre-versioned layout and an older pin
+        $null = New-Item -Path (Join-Path -Path $script:BinRoot -ChildPath '0.16.4') -ItemType Directory -Force
+        [System.IO.File]::WriteAllText((Join-Path -Path $script:BinRoot -ChildPath 'restic.exe'), 'legacy')
+        [System.IO.File]::WriteAllText((Join-Path -Path $script:BinRoot -ChildPath '0.16.4\restic.exe'), 'old pin')
+
+        # Fake WebClient: "downloads" a real zip laid out like a restic release archive
+        Mock -ModuleName 'Tamias' -CommandName 'New-Object' -ParameterFilter { $TypeName -eq 'System.Net.WebClient' } -MockWith {
+            $fake = [PSCustomObject]@{}
+            $fake | Add-Member -MemberType ScriptMethod -Name 'DownloadFile' -Value {
+                param($Address, $FileName)
+                Add-Type -AssemblyName 'System.IO.Compression'
+                Add-Type -AssemblyName 'System.IO.Compression.FileSystem'
+                $zip = [System.IO.Compression.ZipFile]::Open($FileName, [System.IO.Compression.ZipArchiveMode]::Create)
+                try {
+                    $entry = $zip.CreateEntry('restic_9.9.9_windows_amd64.exe')
+                    $writer = New-Object System.IO.StreamWriter($entry.Open())
+                    try { $writer.Write('new restic') } finally { $writer.Dispose() }
+                } finally {
+                    $zip.Dispose()
+                }
+            }
+            $fake | Add-Member -MemberType ScriptMethod -Name 'Dispose' -Value { }
+            $fake
+        }
+        # The fake archive cannot match the real pinned hash, so the hash check is satisfied here;
+        # the mismatch path has its own test below
+        Mock -ModuleName 'Tamias' -CommandName 'Get-FileHash' -MockWith {
+            [PSCustomObject]@{ Hash = $script:PinnedHash }
+        }
+
+        $exe = InModuleScope -ModuleName 'Tamias' { Get-ResticBinary }
+
+        $exe | Should -Be (Join-Path -Path $script:BinDir -ChildPath 'restic.exe')
+        [System.IO.File]::ReadAllText($exe) | Should -Be 'new restic'
+        Test-Path -LiteralPath (Join-Path -Path $script:BinDir -ChildPath 'restic.zip') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path -Path $script:BinRoot -ChildPath 'restic.exe') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path -Path $script:BinRoot -ChildPath '0.16.4') | Should -BeFalse
     }
 
     It 'Rejects and deletes a download whose SHA256 does not match the pinned checksum' {

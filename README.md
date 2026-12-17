@@ -173,11 +173,13 @@ The `verify` action runs `check --read-data-subset=1/10`, allowing periodic inte
 
 ### Operate on Machines without Administrative Privileges
 
-Tamias first searches for an existing `restic.exe` installation in `PATH`. If no installation is found, it downloads pinned Restic 0.16.4 to:
+Tamias first searches for an existing `restic.exe` installation in `PATH`. If no installation is found, it downloads pinned Restic 0.19.1 to:
 
 ```text
-%LOCALAPPDATA%\Tamias\bin
+%LOCALAPPDATA%\Tamias\bin\<version>
 ```
+
+Each pinned version gets its own folder, so upgrading Tamias also upgrades the restic it downloaded; binaries of older pins are removed after the new one is installed. A `restic.exe` found in `PATH` (for example from `scoop install restic`) is always preferred and used as is, so keep it at 0.16 or later.
 
 The downloaded archive is verified with SHA256 before extraction. This keeps the module and executable in locations writable by the current user, without opening the PowerShell session as administrator.
 

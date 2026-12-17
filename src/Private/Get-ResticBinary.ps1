@@ -1,11 +1,25 @@
 ﻿<#
+    Pinned restic release used when no restic.exe is on PATH. To upgrade, change both values
+    together: the hash is the restic_<version>_windows_amd64.zip line of the SHA256SUMS file
+    published with that GitHub release. A wrong hash fails safe - the download is refused.
+#>
+$script:TamiasResticVersion = '0.19.1'
+$script:TamiasResticSha256 = 'DA948AD707ED690426473AABA2046CD61F8F90F6F0E7DAB6BE0D5796531DE67D'
+
+<#
     .SYNOPSIS
     Locates or boots a local standalone Restic binary inside user-writable storage.
 
     .DESCRIPTION
     Scans systemic PATH environment variables and falls back to a isolated per-user installation
-    dir (%LOCALAPPDATA%\Tamias\bin) to maintain full operational capability without local administrator rights.
-    Downloaded binaries are validated against a pinned SHA256 checksum before use.
+    (%LOCALAPPDATA%\Tamias\bin\<version>\restic.exe) to maintain full operational capability
+    without local administrator rights. Downloaded binaries are validated against a pinned
+    SHA256 checksum before use.
+
+    Each pinned version gets its own folder, so upgrading Tamias also upgrades the restic it
+    downloaded: a cached binary of an older pin is never reused. After a successful install,
+    binaries of other pins (including the pre-versioned %LOCALAPPDATA%\Tamias\bin\restic.exe)
+    are removed; one still in use by a running job is simply left for next time.
 
     .OUTPUTS
     [System.String] Path to verified executable.
@@ -21,7 +35,8 @@ function Get-ResticBinary {
     }
 
     # Fall back to localized user-profile storage path when administrative elevation is restricted
-    $userBinDir = Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Tamias\bin'
+    $binRoot = Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Tamias\bin'
+    $userBinDir = Join-Path -Path $binRoot -ChildPath $script:TamiasResticVersion
     $targetExe = Join-Path -Path $userBinDir -ChildPath 'restic.exe'
 
     if (-not (Test-Path -Path $targetExe)) {
@@ -30,11 +45,9 @@ function Get-ResticBinary {
 
         # Pin the exact release version and its official published SHA256 checksum so a
         # compromised mirror or MITM cannot substitute a malicious binary silently
-        $resticVersion = '0.16.4'
+        $resticVersion = $script:TamiasResticVersion
         $resticUrl = "https://github.com/restic/restic/releases/download/v$resticVersion/restic_${resticVersion}_windows_amd64.zip"
-        # Hash confirmed directly against the 'SHA256SUMS' file published alongside the
-        # v0.16.4 GitHub release. If you bump $resticVersion, update this hash to match.
-        $expectedSha256 = '911A1B84F2100D2AC691C0BB28955FD2AB65E76CB2DBE651B21F6072A508E2BE'
+        $expectedSha256 = $script:TamiasResticSha256
         $zipPath = Join-Path -Path $userBinDir -ChildPath 'restic.zip'
 
         # Force TLS 1.2 explicitly: older .NET Framework / Windows 11 builds may otherwise
@@ -61,11 +74,13 @@ function Get-ResticBinary {
         Add-Type -AssemblyName 'System.IO.Compression.FileSystem'
         $zipArchive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
         try {
-            $exeEntry = $zipArchive.Entries | Where-Object { $_.Name -eq 'restic.exe' } | Select-Object -First 1
+            # Release archives name the binary restic_<version>_windows_amd64.exe (older ones:
+            # restic.exe); take the single .exe whatever it is called
+            $exeEntry = $zipArchive.Entries | Where-Object { $_.Name -like 'restic*.exe' } | Select-Object -First 1
             if ($exeEntry) {
                 [System.IO.Compression.ZipFileExtensions]::ExtractToFile($exeEntry, $targetExe, $true)
             } else {
-                throw 'Executable restic.exe was not located within the downloaded archive.'
+                throw 'No restic executable was found in the downloaded archive.'
             }
         }
         finally {
@@ -74,6 +89,16 @@ function Get-ResticBinary {
                 Remove-Item -Path $zipPath -Force
             }
         }
+
+        # Binaries of other pins are dead weight now; a locked one (a job still running it)
+        # is skipped silently and removed on a later install
+        $legacyExe = Join-Path -Path $binRoot -ChildPath 'restic.exe'
+        if (Test-Path -LiteralPath $legacyExe -PathType Leaf) {
+            Remove-Item -LiteralPath $legacyExe -Force -ErrorAction SilentlyContinue
+        }
+        Get-ChildItem -LiteralPath $binRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' -and $_.Name -ne $script:TamiasResticVersion } |
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     return $targetExe

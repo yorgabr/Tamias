@@ -183,8 +183,8 @@ function Invoke-ResticProcessOnce {
 
     .DESCRIPTION
     Detects a lock conflict primarily by restic's stderr message, which is stable across
-    versions: the pinned 0.16.4 returns the generic exit code 1 for every failure type. From
-    restic 0.17.0 on, exit code 11 also signals "repository already locked", so it is accepted
+    versions: restic before 0.17 (possibly still on PATH) returns the generic exit code 1 for
+    every failure type. From restic 0.17.0 on, exit code 11 also signals "repository already locked", so it is accepted
     too - but never "any non-zero exit", which would unlock and retry on unrelated failures
     (wrong password, network error, full disk).
 
