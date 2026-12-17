@@ -352,6 +352,9 @@ Relative paths are made absolute, since the task starts in another folder.
 $tamias = (New-Tamias).WithRepository('D:\Backups\CorporateRepo').WithPasswordFile()
 
 $tamias.TestCredential().Backup(@('C:\Data', 'C:\Projects')).Verify().Result()
+
+# Nightly backup at 21:00 with GFS prune, at most 4 hours per restic run
+$tamias.WithRetention(7, 4, 12, 2).WithTimeout(14400).Schedule(@('C:\Data'), '21:00', 'Nightly', $null, $null, $true).Result()
 ```
 
 - `WithPasswordFile()` without an argument uses the default credential file; `WithPassword($secureString)` uses an in-memory `SecureString` instead.
@@ -359,6 +362,8 @@ $tamias.TestCredential().Backup(@('C:\Data', 'C:\Projects')).Verify().Result()
 - Every step fails fast: a failed, cancelled or invalid step throws, and the rest of the chain does not run.
 - Destructive steps (`Restore`, `GfsPrune`, `RotateCredential`, `RemoveCredential`, and `SaveCredential` over an existing file) ask for confirmation like the CLI. Call `WithForce()` to skip it - required for unattended use.
 - `Snapshots()` and `Ls($snapshotId, $path, $recurse)` store the listed objects; an empty result is not an error.
+- `WithTimeout($seconds)` limits every later restic run like `-TimeoutSeconds` (0 = no limit), and `WithRetention($daily, $weekly, $monthly, $yearly)` sets the policy `GfsPrune()` and `Schedule()` use; `GfsPrune()` arguments still override it.
+- `Schedule($sources, $at, $jobName, $daysOfWeek, $exclude, $pruneAfterBackup)` (everything after `$at` optional), `Unschedule($jobName)` and `Schedules()` mirror the CLI actions; a schedule needs `WithPasswordFile()`, since an in-memory password cannot be used by a scheduled job.
 - `Result()` returns the output of the last step.
 
 ## Developer Environment & Building

@@ -5,9 +5,11 @@
 
     .DESCRIPTION
     Every step fails fast: a failed, cancelled or invalid step throws and the rest of the chain
-    is not run. Destructive steps (Restore, GfsPrune, RotateCredential, RemoveCredential, and
-    SaveCredential over an existing file) ask for confirmation like the CLI does, unless
-    WithForce() was called - required for unattended use.
+    is not run. Destructive steps (Restore, GfsPrune, RotateCredential, RemoveCredential,
+    SaveCredential over an existing file, Unschedule, and Schedule over an existing job) ask
+    for confirmation like the CLI does, unless WithForce() was called - required for
+    unattended use. WithTimeout() and WithRetention() set defaults that every later step
+    (including Schedule) uses.
 
     .OUTPUTS
     [PSCustomObject] Fluent Tamias builder instance.
@@ -20,8 +22,13 @@ function New-TamiasFluentObject {
         Repository   = $null
         Password     = $null
         PasswordFile = $null
-        Force        = $false
-        LastResult   = $null
+        Force          = $false
+        TimeoutSeconds = 0
+        KeepDaily      = 7
+        KeepWeekly     = 4
+        KeepMonthly    = 12
+        KeepYearly     = 1
+        LastResult     = $null
     }
 
     $client = [PSCustomObject]@{
@@ -56,6 +63,35 @@ function New-TamiasFluentObject {
     $client | Add-Member -MemberType ScriptMethod -Name 'WithForce' -Value {
         param([bool]$Force = $true)
         $this.State.Force = $Force
+        return $this
+    }
+
+    $client | Add-Member -MemberType ScriptMethod -Name 'WithTimeout' -Value {
+        param([Parameter(Mandatory = $true)][int]$Seconds)
+        # Same contract as -TimeoutSeconds: per restic run, 0 = no limit
+        if ($Seconds -lt 0) {
+            throw '[Tamias] WithTimeout() needs 0 (no limit) or a positive number of seconds.'
+        }
+        $this.State.TimeoutSeconds = $Seconds
+        return $this
+    }
+
+    $client | Add-Member -MemberType ScriptMethod -Name 'WithRetention' -Value {
+        param(
+            [Parameter(Mandatory = $true)][int]$KeepDaily,
+            [Parameter(Mandatory = $true)][int]$KeepWeekly,
+            [Parameter(Mandatory = $true)][int]$KeepMonthly,
+            [Parameter(Mandatory = $true)][int]$KeepYearly
+        )
+        foreach ($keep in @($KeepDaily, $KeepWeekly, $KeepMonthly, $KeepYearly)) {
+            if ($keep -lt 0) {
+                throw '[Tamias] WithRetention() values cannot be negative.'
+            }
+        }
+        $this.State.KeepDaily = $KeepDaily
+        $this.State.KeepWeekly = $KeepWeekly
+        $this.State.KeepMonthly = $KeepMonthly
+        $this.State.KeepYearly = $KeepYearly
         return $this
     }
 
@@ -134,6 +170,7 @@ function New-TamiasFluentObject {
         if ($null -ne $NewPassword) {
             $invokeParams['NewPassword'] = $NewPassword
         }
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         if ($this.State.Force) {
             $invokeParams['Force'] = $true
@@ -180,6 +217,7 @@ function New-TamiasFluentObject {
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Init'
@@ -200,6 +238,7 @@ function New-TamiasFluentObject {
         if ($Exclude) { $invokeParams['Exclude'] = $Exclude }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Backup'
@@ -213,6 +252,7 @@ function New-TamiasFluentObject {
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Verify'
@@ -240,6 +280,7 @@ function New-TamiasFluentObject {
         if ($Exclude) { $invokeParams['Exclude'] = $Exclude }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
@@ -248,23 +289,25 @@ function New-TamiasFluentObject {
     }
 
     $client | Add-Member -MemberType ScriptMethod -Name 'GfsPrune' -Value {
+        # -1 = not given: use WithRetention() (by default 7/4/12/1, the same as the CLI)
         param(
-            [int]$KeepDaily = 7,
-            [int]$KeepWeekly = 4,
-            [int]$KeepMonthly = 12,
-            [int]$KeepYearly = 1
+            [int]$KeepDaily = -1,
+            [int]$KeepWeekly = -1,
+            [int]$KeepMonthly = -1,
+            [int]$KeepYearly = -1
         )
 
         $invokeParams = @{
             Action      = 'gfs-prune'
             Repository  = $this.State.Repository
-            KeepDaily   = $KeepDaily
-            KeepWeekly  = $KeepWeekly
-            KeepMonthly = $KeepMonthly
-            KeepYearly  = $KeepYearly
+            KeepDaily   = if ($KeepDaily -ge 0) { $KeepDaily } else { $this.State.KeepDaily }
+            KeepWeekly  = if ($KeepWeekly -ge 0) { $KeepWeekly } else { $this.State.KeepWeekly }
+            KeepMonthly = if ($KeepMonthly -ge 0) { $KeepMonthly } else { $this.State.KeepMonthly }
+            KeepYearly  = if ($KeepYearly -ge 0) { $KeepYearly } else { $this.State.KeepYearly }
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
@@ -282,6 +325,7 @@ function New-TamiasFluentObject {
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = @(Invoke-Tamias @invokeParams)
         return $this
@@ -304,8 +348,64 @@ function New-TamiasFluentObject {
         if ($Recurse) { $invokeParams['Recurse'] = $true }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = @(Invoke-Tamias @invokeParams)
+        return $this
+    }
+
+    $client | Add-Member -MemberType ScriptMethod -Name 'Schedule' -Value {
+        param(
+            [Parameter(Mandatory = $true)][string[]]$Source,
+            [Parameter(Mandatory = $true)][datetime]$At,
+            [Parameter(Mandatory = $false)][string]$JobName = 'Backup',
+            [Parameter(Mandatory = $false)][System.DayOfWeek[]]$DaysOfWeek,
+            [Parameter(Mandatory = $false)][string[]]$Exclude,
+            [Parameter(Mandatory = $false)][bool]$PruneAfterBackup = $false
+        )
+
+        $invokeParams = @{
+            Action      = 'schedule'
+            Repository  = $this.State.Repository
+            Source      = $Source
+            At          = $At
+            JobName     = $JobName
+            KeepDaily   = $this.State.KeepDaily
+            KeepWeekly  = $this.State.KeepWeekly
+            KeepMonthly = $this.State.KeepMonthly
+            KeepYearly  = $this.State.KeepYearly
+        }
+        if ($DaysOfWeek) { $invokeParams['DaysOfWeek'] = $DaysOfWeek }
+        if ($Exclude) { $invokeParams['Exclude'] = $Exclude }
+        if ($PruneAfterBackup) { $invokeParams['PruneAfterBackup'] = $true }
+        # Forwarded on purpose: Invoke-Tamias refuses -Password for a schedule with an explanation
+        if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
+        if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
+        if ($this.State.Force) { $invokeParams['Force'] = $true }
+
+        $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Schedule'
+        return $this
+    }
+
+    $client | Add-Member -MemberType ScriptMethod -Name 'Unschedule' -Value {
+        param([Parameter(Mandatory = $false)][string]$JobName = 'Backup')
+
+        $invokeParams = @{
+            Action  = 'unschedule'
+            JobName = $JobName
+        }
+        if ($this.State.Force) { $invokeParams['Force'] = $true }
+
+        $this.State.LastResult = Invoke-Tamias @invokeParams
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Unschedule'
+        return $this
+    }
+
+    $client | Add-Member -MemberType ScriptMethod -Name 'Schedules' -Value {
+        # Like Snapshots(): objects, and none is a valid answer
+        $this.State.LastResult = @(Invoke-Tamias -Action 'schedules' -ErrorAction Stop)
         return $this
     }
 

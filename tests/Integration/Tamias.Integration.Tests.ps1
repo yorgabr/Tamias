@@ -315,6 +315,87 @@ Describe 'Fluent Builder Interface (New-Tamias)' {
             $Action -eq 'gfs-prune' -and -not $PesterBoundParameters.ContainsKey('Confirm') -and $Force
         }
     }
+
+    It 'Forwards WithTimeout() to every repository step, and nothing without it' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $null = (New-Tamias -Repository 'C:\FluentRepo').WithTimeout(600).Init().Backup(@('C:\Data')).Verify()
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 3 -Exactly -ParameterFilter { $TimeoutSeconds -eq 600 }
+
+        $null = (New-Tamias -Repository 'C:\FluentRepo').Verify()
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'verify' -and -not $PesterBoundParameters.ContainsKey('TimeoutSeconds')
+        }
+    }
+
+    It 'Rejects a negative WithTimeout() or WithRetention()' {
+        { (New-Tamias).WithTimeout(-1) } | Should -Throw -ExpectedMessage '*WithTimeout()*'
+        { (New-Tamias).WithRetention(7, -4, 12, 1) } | Should -Throw -ExpectedMessage '*cannot be negative*'
+    }
+
+    It 'Uses WithRetention() in GfsPrune(), while explicit arguments still win' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $null = (New-Tamias -Repository 'C:\FluentRepo').WithForce($true).GfsPrune()
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $KeepDaily -eq 7 -and $KeepWeekly -eq 4 -and $KeepMonthly -eq 12 -and $KeepYearly -eq 1
+        }
+
+        $null = (New-Tamias -Repository 'C:\FluentRepo').WithForce($true).WithRetention(3, 2, 6, 5).GfsPrune(10)
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $KeepDaily -eq 10 -and $KeepWeekly -eq 2 -and $KeepMonthly -eq 6 -and $KeepYearly -eq 5
+        }
+    }
+
+    It 'Forwards everything Schedule() needs, including retention, timeout and credential file' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith { [PSCustomObject]@{ Name = 'Nightly' } }
+        $credPath = Join-Path -Path $TestDrive -ChildPath 'schedule.cred.xml'
+
+        $client = (New-Tamias -Repository 'C:\FluentRepo').
+            WithPasswordFile($credPath).
+            WithRetention(3, 2, 6, 5).
+            WithTimeout(14400).
+            WithForce($true).
+            Schedule(@('C:\Data'), '21:00', 'Nightly', @('Monday', 'Friday'), @('*.tmp'), $true)
+
+        $client.Result().Name | Should -Be 'Nightly'
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'schedule' -and $Repository -eq 'C:\FluentRepo' -and @($Source) -contains 'C:\Data' -and
+            $At.Hour -eq 21 -and $JobName -eq 'Nightly' -and @($DaysOfWeek).Count -eq 2 -and
+            @($Exclude) -contains '*.tmp' -and $PruneAfterBackup -and
+            $KeepDaily -eq 3 -and $KeepYearly -eq 5 -and $TimeoutSeconds -eq 14400 -and
+            $PasswordFile -eq $credPath -and $Force
+        }
+    }
+
+    It 'Lets Invoke-Tamias refuse a Schedule() that only has an in-memory password' {
+        $client = (New-Tamias -Repository 'C:\FluentRepo').WithPassword((New-TestSecureString -PlainText 'Secret'))
+        { $client.Schedule(@('C:\Data'), '21:00') } | Should -Throw -ExpectedMessage '*cannot use -Password*'
+    }
+
+    It 'Forwards Unschedule() and returns Schedules() as objects, including none' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -ParameterFilter { $Action -eq 'unschedule' } -MockWith {
+            [PSCustomObject]@{ Name = $JobName; Removed = $true }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -ParameterFilter { $Action -eq 'schedules' } -MockWith {
+            [PSCustomObject]@{ Name = 'Nightly' }
+            [PSCustomObject]@{ Name = 'Weekly' }
+        }
+
+        (New-Tamias).WithForce($true).Unschedule('Nightly').Result().Removed | Should -BeTrue
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'unschedule' -and $JobName -eq 'Nightly' -and $Force
+        }
+
+        @((New-Tamias).Schedules().Result()).Count | Should -Be 2
+
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -ParameterFilter { $Action -eq 'schedules' } -MockWith { }
+        @((New-Tamias).Schedules().Result()).Count | Should -Be 0
+    }
 }
 
 Describe 'Invoke-ResticProcess against a real child process' -Skip:([System.Environment]::OSVersion.Platform -ne 'Win32NT') {

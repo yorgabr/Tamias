@@ -4,10 +4,11 @@
     and Restic backup orchestration calls.
 
     .DESCRIPTION
-    Returns a stateful fluent object whose methods (.WithRepository, .WithPasswordFile,
-    .SaveCredential, .TestCredential, .RotateCredential, .RemoveCredential, .Init,
-    .Backup, .Verify, .Restore, .GfsPrune, .Snapshots, .Result) return the client instance
-    for concise, readable pipelines without ever storing passwords in plain text.
+    Returns a stateful fluent object whose methods (.WithRepository, .WithPassword,
+    .WithPasswordFile, .WithForce, .WithTimeout, .WithRetention, .SaveCredential,
+    .TestCredential, .RotateCredential, .RemoveCredential, .Init, .Backup, .Verify, .Restore,
+    .GfsPrune, .Snapshots, .Ls, .Schedule, .Unschedule, .Schedules, .Result) return the client
+    instance for concise, readable pipelines without ever storing passwords in plain text.
 
     .PARAMETER Repository
     Optional initial Restic repository path or URL.
@@ -22,6 +23,9 @@
     .EXAMPLE
     $tamias = (New-Tamias).WithRepository('D:\BackupRepo').WithPasswordFile("$env:LOCALAPPDATA\Tamias\repo.cred.xml")
     $tamias.TestCredential().Backup(@('C:\Docs')).Verify().Result()
+
+    .EXAMPLE
+    (New-Tamias -Repository 'D:\BackupRepo').WithPasswordFile().WithRetention(7, 4, 12, 2).WithTimeout(14400).Schedule(@('C:\Docs'), '21:00', 'Nightly', $null, $null, $true).Result()
 
     .OUTPUTS
     [PSCustomObject] Fluent Tamias builder instance (Tamias.FluentClient).
