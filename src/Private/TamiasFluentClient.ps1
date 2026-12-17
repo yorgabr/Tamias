@@ -187,13 +187,17 @@ function New-TamiasFluentObject {
     }
 
     $client | Add-Member -MemberType ScriptMethod -Name 'Backup' -Value {
-        param([Parameter(Mandatory = $true)][string[]]$Source)
+        param(
+            [Parameter(Mandatory = $true)][string[]]$Source,
+            [Parameter(Mandatory = $false)][string[]]$Exclude
+        )
 
         $invokeParams = @{
             Action     = 'backup'
             Repository = $this.State.Repository
             Source     = $Source
         }
+        if ($Exclude) { $invokeParams['Exclude'] = $Exclude }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
 
@@ -218,7 +222,9 @@ function New-TamiasFluentObject {
     $client | Add-Member -MemberType ScriptMethod -Name 'Restore' -Value {
         param(
             [Parameter(Mandatory = $true)][string]$Target,
-            [Parameter(Mandatory = $false)][string]$SnapshotId = 'latest'
+            [Parameter(Mandatory = $false)][string]$SnapshotId = 'latest',
+            [Parameter(Mandatory = $false)][string[]]$Include,
+            [Parameter(Mandatory = $false)][string[]]$Exclude
         )
 
         $invokeParams = @{
@@ -227,6 +233,8 @@ function New-TamiasFluentObject {
             Target     = $Target
             SnapshotId = $SnapshotId
         }
+        if ($Include) { $invokeParams['Include'] = $Include }
+        if ($Exclude) { $invokeParams['Exclude'] = $Exclude }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
         if ($this.State.Force) { $invokeParams['Force'] = $true }

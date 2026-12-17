@@ -259,6 +259,37 @@ Describe 'Tamias Module Core Test Suite' {
             }
         }
 
+        It 'Passes backup excludes unchanged as case-insensitive --iexclude' {
+            # Backup excludes match native Windows paths, so no conversion happens here
+            Invoke-Tamias -Action 'backup' -Repository 'C:\TestRepo' -Password $script:TestPassword -Source 'C:\Data' -Exclude 'C:\Data\cache', '*.tmp'
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+                $Arguments[1] -eq 'C:\Data' -and
+                ($Arguments -join '|').Contains('|--iexclude|C:\Data\cache|--iexclude|*.tmp|') -and
+                $Arguments[-1] -eq '--json'
+            }
+        }
+
+        It 'Converts restore filters to snapshot paths as --iinclude/--iexclude' {
+            Invoke-Tamias -Action 'restore' -Repository 'C:\TestRepo' -Password $script:TestPassword -Target 'C:\RestoreFolder' -SnapshotId 'abc1234' `
+                -Include 'C:\Users\Public\report.docx' -Exclude 'C:\Users\Public\tmp\' -Force
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+                $Arguments[1] -eq 'abc1234' -and $Arguments[3] -eq 'C:\RestoreFolder' -and
+                ($Arguments -join '|').Contains('|--iinclude|/C/Users/Public/report.docx|--iexclude|/C/Users/Public/tmp|') -and
+                $Arguments[-1] -eq '--json'
+            }
+        }
+
+        It 'Rejects -Include outside restore before running restic' {
+            { Invoke-Tamias -Action 'backup' -Repository 'C:\TestRepo' -Password $script:TestPassword -Source 'C:\Data' -Include 'C:\Data\x' } |
+                Should -Throw -ExpectedMessage '*Include is only supported for the restore action*'
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly
+        }
+
+        It 'Rejects -Exclude for actions that have no filters' {
+            { Invoke-Tamias -Action 'verify' -Repository 'C:\TestRepo' -Password $script:TestPassword -Exclude '*.tmp' } |
+                Should -Throw -ExpectedMessage '*Exclude is only supported for the backup and restore actions*'
+        }
+
         It 'Never passes the password as a bare CLI argument (regression: credentials must travel via environment only)' {
             $secret = New-TestSecureString -PlainText 'SuperSecretValue'
             Invoke-Tamias -Action 'init' -Repository 'C:\TestRepo' -Password $secret
@@ -499,5 +530,25 @@ Describe 'Write-TamiasResticJsonLine' {
             "$Object" -eq 'plain text from restic'
         }
         Should -Invoke -ModuleName 'Tamias' -CommandName 'Write-Progress' -Times 0 -Exactly
+    }
+}
+
+Describe 'ConvertTo-ResticSnapshotPattern' {
+    # restic stores 'C:\Users\x' as '/C/Users/x' inside snapshots; restore filters must use that form
+    It 'Converts <Pattern> to <Expected>' -TestCases @(
+        @{ Pattern = 'C:\Users\Public\Docs\report.docx'; Expected = '/C/Users/Public/Docs/report.docx' }
+        @{ Pattern = 'c:/Users/Public/'; Expected = '/C/Users/Public' }
+        @{ Pattern = 'C:\Users\*\Documents'; Expected = '/C/Users/*/Documents' }
+        @{ Pattern = 'D:\'; Expected = '/D' }
+        @{ Pattern = 'D:'; Expected = '/D' }
+        @{ Pattern = '/C/Users/Public'; Expected = '/C/Users/Public' }
+        @{ Pattern = '*.docx'; Expected = '*.docx' }
+        @{ Pattern = 'docs\*.txt'; Expected = 'docs/*.txt' }
+    ) {
+        param($Pattern, $Expected)
+        InModuleScope -ModuleName 'Tamias' -Parameters @{ Pattern = $Pattern } {
+            param($Pattern)
+            ConvertTo-ResticSnapshotPattern -Pattern $Pattern
+        } | Should -BeExactly $Expected
     }
 }

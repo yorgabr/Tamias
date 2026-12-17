@@ -63,6 +63,15 @@ tamias backup `
 
 Restic deduplicates repeated blocks within and across snapshots, so small changes and similar files can consume significantly less storage in subsequent backups.
 
+Leave out caches, temporary files or anything else with `-Exclude`, using normal Windows paths or patterns (matched case-insensitively, like Windows itself):
+
+```powershell
+tamias backup `
+  -Repository "D:\Backups\PersonalRepo" `
+  -Source "C:\Projects" `
+  -Exclude "C:\Projects\*\node_modules", "*.tmp"
+```
+
 ### Automate Backups with Scheduled Tasks
 
 Save a DPAPI-encrypted credential once, then reuse it from a script or scheduled task running as the same user on the same computer:
@@ -119,6 +128,17 @@ tamias restore `
 ```
 
 To recover a specific version, replace `latest` with a snapshot ID returned by `snapshots`. Restores are confirmed before existing files can be overwritten; use `-Force` only for validated automated recovery workflows.
+
+To recover only some files or folders, list them with `-Include` (and leave things out with `-Exclude`), using the same Windows paths they had when they were backed up:
+
+```powershell
+tamias restore `
+  -Repository "D:\Backups\CorporateRepo" `
+  -Target "C:\RestoredFiles" `
+  -Include "C:\Users\Public\Documents\report.docx", "C:\Projects\Tamias"
+```
+
+Inside a snapshot, restic stores `C:\Users\...` as `/C/Users/...`, and its restore filters only match that form - a plain Windows path silently matches nothing. Tamias converts Windows paths for you; paths already in `/C/...` form and relative patterns such as `*.docx` are passed through. Files are restored under `-Target` with their full original path, e.g. `C:\RestoredFiles\C\Users\Public\Documents\report.docx`.
 
 ### Periodically Verify Repository Integrity
 
@@ -253,6 +273,12 @@ tamias verify -Repository "D:\Backups\CorporateRepo"
 tamias restore -Repository "D:\Backups\CorporateRepo" -Target "C:\RestoredFiles" -SnapshotId "latest"
 ```
 
+Restore only part of a snapshot:
+
+```powershell
+tamias restore -Repository "D:\Backups\CorporateRepo" -Target "C:\RestoredFiles" -Include "C:\Users\Public\Documents"
+```
+
 > `gfs-prune` permanently deletes data outside the retention window, and `restore` may overwrite existing files at `-Target`; both prompt for confirmation unless `-Force` is passed, and both support `-WhatIf`.
 
 ## Fluent PowerShell API
@@ -266,6 +292,7 @@ $tamias.TestCredential().Backup(@('C:\Data', 'C:\Projects')).Verify().Result()
 ```
 
 - `WithPasswordFile()` without an argument uses the default credential file; `WithPassword($secureString)` uses an in-memory `SecureString` instead.
+- `Backup($sources, $exclude)` and `Restore($target, $snapshotId, $include, $exclude)` accept the same filters as the CLI; the last arguments are optional.
 - Every step fails fast: a failed, cancelled or invalid step throws, and the rest of the chain does not run.
 - Destructive steps (`Restore`, `GfsPrune`, `RotateCredential`, `RemoveCredential`, and `SaveCredential` over an existing file) ask for confirmation like the CLI. Call `WithForce()` to skip it - required for unattended use.
 - `Result()` returns the output of the last step.

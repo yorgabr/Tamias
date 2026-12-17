@@ -54,6 +54,17 @@ function Get-TamiasVersion {
     .PARAMETER Target
     Destination path for restore operations.
 
+    .PARAMETER Exclude
+    Paths or patterns to leave out (backup and restore), matched case-insensitively like
+    Windows paths. For backup, use normal Windows paths (e.g. 'C:\Data\cache', '*.tmp'). For
+    restore, Windows paths are converted to restic's snapshot form ('/C/Data/cache')
+    automatically.
+
+    .PARAMETER Include
+    Paths or patterns to restore instead of the whole snapshot (restore only), matched
+    case-insensitively. Windows paths such as 'C:\Users\Public\report.docx' are converted to
+    restic's snapshot form automatically.
+
     .PARAMETER SnapshotId
     Target snapshot identifier for restore routines (defaults to 'latest').
 
@@ -82,6 +93,9 @@ function Get-TamiasVersion {
     Maximum time in seconds a single restic run may take before it is terminated. 0 (the
     default) means no limit, since an initial backup or a large prune can legitimately take
     hours; set it for unattended jobs that must not run past a maintenance window.
+
+    .EXAMPLE
+    tamias restore -Repository "D:\BackupRepo" -Target "C:\Restored" -Include "C:\Users\Public\Documents\report.docx"
 
     .EXAMPLE
     tamias cred-save -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml"
@@ -117,6 +131,12 @@ function Invoke-Tamias {
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [string[]]$Source,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [string[]]$Exclude,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [string[]]$Include,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [string]$Target,
@@ -157,6 +177,15 @@ function Invoke-Tamias {
     if ($PSCmdlet.ParameterSetName -eq 'HelpSet') {
         Get-Help -Name 'Invoke-Tamias' -Detailed
         return
+    }
+
+    # Filters only exist for these restic commands; failing loudly beats silently ignoring them
+    # (restic's backup has no include filter at all)
+    if ($Include -and $Action -ne 'restore') {
+        throw "Parameter -Include is only supported for the restore action (got '$Action')."
+    }
+    if ($Exclude -and $Action -notin @('backup', 'restore')) {
+        throw "Parameter -Exclude is only supported for the backup and restore actions (got '$Action')."
     }
 
     # Handle standalone DPAPI credential lifecycle actions that do not require a Restic repository
@@ -366,7 +395,13 @@ function Invoke-Tamias {
         'backup' {
             if (-not $Source) { throw 'Parameter -Source is required for backup operations.' }
             # --json goes last so the source paths keep their argument positions
-            $cliArgs = @('backup') + $Source + @('--json')
+            # Backup excludes match the native Windows path, so they are passed through unchanged;
+            # --iexclude because Windows paths are case-insensitive
+            $filterArgs = @()
+            foreach ($pattern in $Exclude) {
+                $filterArgs += @('--iexclude', $pattern)
+            }
+            $cliArgs = @('backup') + $Source + $filterArgs + @('--json')
             Write-Host "[Tamias] Executing deduplicated incremental backup for: $($Source -join ', ')..." -ForegroundColor Cyan
             $progressHandler = { param($line) Write-TamiasResticJsonLine -Line $line -Activity 'Tamias backup' }
             try {
@@ -388,7 +423,15 @@ function Invoke-Tamias {
             }
 
             Write-Host "[Tamias] Restoring snapshot '$SnapshotId' to target location '$Target'..." -ForegroundColor Cyan
-            $cliArgs = @('restore', $SnapshotId, '--target', $Target, '--json')
+            # Restore filters match restic's snapshot paths ('/C/Users/...'), not Windows paths
+            $filterArgs = @()
+            foreach ($pattern in $Include) {
+                $filterArgs += @('--iinclude', (ConvertTo-ResticSnapshotPattern -Pattern $pattern))
+            }
+            foreach ($pattern in $Exclude) {
+                $filterArgs += @('--iexclude', (ConvertTo-ResticSnapshotPattern -Pattern $pattern))
+            }
+            $cliArgs = @('restore', $SnapshotId, '--target', $Target) + $filterArgs + @('--json')
             $progressHandler = { param($line) Write-TamiasResticJsonLine -Line $line -Activity 'Tamias restore' }
             try {
                 $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds -OutputLineHandler $progressHandler

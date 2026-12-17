@@ -241,6 +241,23 @@ Describe 'Fluent Builder Interface (New-Tamias)' {
         { (New-Tamias).WithPasswordFile($missingPath).TestCredential() } | Should -Throw -ExpectedMessage '*TestCredential()*invalid credential file*'
     }
 
+    It 'Forwards Exclude and Include from Backup() and Restore()' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $client = (New-Tamias -Repository 'C:\FluentRepo').WithForce($true)
+        $null = $client.Backup(@('C:\Data'), @('C:\Data\cache'))
+        $null = $client.Restore('C:\Target', 'latest', @('C:\Data\report.docx'), @('C:\Data\tmp'))
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'backup' -and $Exclude -contains 'C:\Data\cache' -and -not $Include
+        }
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'restore' -and $Include -contains 'C:\Data\report.docx' -and $Exclude -contains 'C:\Data\tmp'
+        }
+    }
+
     It 'Leaves destructive steps to ShouldProcess unless WithForce() is used' {
         # Destructive fluent steps must neither suppress confirmation (no hard-coded -Confirm:$false)
         # nor force it on their own: -Force is passed only after WithForce()
