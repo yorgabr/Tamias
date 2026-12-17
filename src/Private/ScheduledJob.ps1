@@ -1,0 +1,455 @@
+<#
+    .SYNOPSIS
+    Quotes a value as a PowerShell single-quoted string literal.
+
+    .DESCRIPTION
+    Inside single quotes nothing is expanded; the only special character is the single quote
+    itself, which is doubled. The result can be embedded in generated code without any risk of
+    injection, whatever the value contains ($, backticks, quotes, semicolons).
+
+    .PARAMETER Value
+    The text to quote.
+
+    .OUTPUTS
+    [System.String] e.g. 'D:\Backups\O''Brien' for D:\Backups\O'Brien.
+#>
+function ConvertTo-PowerShellLiteral {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Value
+    )
+
+    return "'" + $Value.Replace("'", "''") + "'"
+}
+
+<#
+    .SYNOPSIS
+    Returns the Task Scheduler name used for a Tamias job.
+
+    .PARAMETER JobName
+    The job name given to 'tamias schedule' (letters, digits, '_', '-' and inner spaces).
+#>
+function Get-TamiasScheduledTaskName {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$JobName
+    )
+
+    return "Tamias - $JobName"
+}
+
+<#
+    .SYNOPSIS
+    Returns the per-user folder holding generated job scripts (%LOCALAPPDATA%\Tamias\jobs).
+#>
+function Get-TamiasJobDirectory {
+    [CmdletBinding()]
+    param()
+
+    return (Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Tamias\jobs')
+}
+
+<#
+    .SYNOPSIS
+    Returns the per-user folder holding scheduled job logs (%LOCALAPPDATA%\Tamias\logs).
+#>
+function Get-TamiasLogDirectory {
+    [CmdletBinding()]
+    param()
+
+    return (Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Tamias\logs')
+}
+
+<#
+    .SYNOPSIS
+    Writes the PowerShell script a scheduled task runs for a Tamias backup job.
+
+    .DESCRIPTION
+    The script imports Tamias by name (so module upgrades apply automatically), runs the backup
+    and optionally a GFS prune, records everything in a per-run transcript, keeps the 30 most
+    recent logs, and exits with 1 on any failure so Task Scheduler's "Last Run Result" shows it.
+
+    Every value is embedded as a single-quoted literal (ConvertTo-PowerShellLiteral), and the
+    file is written as UTF-8 WITH a BOM: Windows PowerShell 5.1 reads BOM-less scripts as ANSI,
+    which would corrupt non-ASCII paths such as 'C:\Users\Joao\Documentos\Area de Trabalho'
+    with accents.
+
+    .PARAMETER JobName
+    Job name; also the script and log file name prefix.
+
+    .PARAMETER Repository
+    Restic repository path or URL.
+
+    .PARAMETER Source
+    Paths to back up.
+
+    .PARAMETER Exclude
+    Optional backup exclusions.
+
+    .PARAMETER PasswordFile
+    DPAPI credential file the job unlocks the repository with.
+
+    .PARAMETER PruneAfterBackup
+    Also run gfs-prune (with -Force) after a successful backup.
+
+    .PARAMETER KeepDaily
+    GFS daily retention used with -PruneAfterBackup.
+
+    .PARAMETER KeepWeekly
+    GFS weekly retention used with -PruneAfterBackup.
+
+    .PARAMETER KeepMonthly
+    GFS monthly retention used with -PruneAfterBackup.
+
+    .PARAMETER KeepYearly
+    GFS yearly retention used with -PruneAfterBackup.
+
+    .PARAMETER TimeoutSeconds
+    Per-run restic time limit passed to each Invoke-Tamias call (0 = no limit).
+
+    .PARAMETER JobDirectory
+    Folder for the script; defaults to Get-TamiasJobDirectory.
+
+    .PARAMETER LogDirectory
+    Parent log folder (defaults to Get-TamiasLogDirectory); each job logs to its own
+    '<LogDirectory>\<JobName>' subfolder, so log rotation never touches another job's logs.
+
+    .OUTPUTS
+    [System.String] Full path of the written script.
+#>
+function New-TamiasJobScript {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidatePattern('^[A-Za-z0-9_-]([A-Za-z0-9 _-]*[A-Za-z0-9_-])?$')]
+        [string]$JobName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Repository,
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$Source,
+
+        [Parameter(Mandatory = $false)]
+        [string[]]$Exclude,
+
+        [Parameter(Mandatory = $true)]
+        [string]$PasswordFile,
+
+        [Parameter(Mandatory = $false)]
+        [switch]$PruneAfterBackup,
+
+        [Parameter(Mandatory = $false)]
+        [int]$KeepDaily = 7,
+
+        [Parameter(Mandatory = $false)]
+        [int]$KeepWeekly = 4,
+
+        [Parameter(Mandatory = $false)]
+        [int]$KeepMonthly = 12,
+
+        [Parameter(Mandatory = $false)]
+        [int]$KeepYearly = 1,
+
+        [Parameter(Mandatory = $false)]
+        [ValidateRange(0, 2147483647)]
+        [int]$TimeoutSeconds = 0,
+
+        [Parameter(Mandatory = $false)]
+        [string]$JobDirectory = (Get-TamiasJobDirectory),
+
+        [Parameter(Mandatory = $false)]
+        [string]$LogDirectory = (Get-TamiasLogDirectory)
+    )
+
+    # Integers need no quoting; 0 (no limit) is simply left out
+    $timeoutArgument = ''
+    if ($TimeoutSeconds -gt 0) {
+        $timeoutArgument = " -TimeoutSeconds $TimeoutSeconds"
+    }
+
+    $repositoryLiteral = ConvertTo-PowerShellLiteral -Value $Repository
+    $passwordFileLiteral = ConvertTo-PowerShellLiteral -Value $PasswordFile
+    $sourceLiteral = '@(' + (($Source | ForEach-Object { ConvertTo-PowerShellLiteral -Value $_ }) -join ', ') + ')'
+
+    $excludeArgument = ''
+    if ($Exclude) {
+        $excludeArgument = ' -Exclude @(' + (($Exclude | ForEach-Object { ConvertTo-PowerShellLiteral -Value $_ }) -join ', ') + ')'
+    }
+
+    $pruneBlock = ''
+    if ($PruneAfterBackup) {
+        # Unattended runs cannot answer the prune confirmation, hence -Force
+        $pruneBlock = @"
+
+    if (-not `$failed) {
+        `$prune = Invoke-Tamias -Action gfs-prune -Repository $repositoryLiteral -PasswordFile $passwordFileLiteral -KeepDaily $KeepDaily -KeepWeekly $KeepWeekly -KeepMonthly $KeepMonthly -KeepYearly $KeepYearly$timeoutArgument -Force
+        if (`$null -eq `$prune -or `$prune.ExitCode -ne 0) {
+            `$failed = `$true
+        }
+    }
+"@
+    }
+
+    # Single-quoted template: nothing in it is expanded here; placeholders are replaced below
+    # with literals that were already escaped
+    $template = @'
+# Generated by Tamias on __GENERATED__ for scheduled job '__JOBNAME__'.
+# Recreate it with 'tamias schedule'; manual edits are overwritten.
+$ProgressPreference = 'SilentlyContinue'
+$logDirectory = __LOGDIRECTORY__
+$null = New-Item -Path $logDirectory -ItemType Directory -Force
+$logFile = Join-Path -Path $logDirectory -ChildPath ('{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
+$null = Start-Transcript -Path $logFile
+$failed = $false
+try {
+    Import-Module -Name Tamias -ErrorAction Stop
+
+    $backup = Invoke-Tamias -Action backup -Repository __REPOSITORY__ -Source __SOURCE____EXCLUDE__ -PasswordFile __PASSWORDFILE____TIMEOUT__
+    if ($null -eq $backup -or $backup.ExitCode -ne 0) {
+        $failed = $true
+    }
+__PRUNE__
+}
+catch {
+    $failed = $true
+    Write-Error -ErrorRecord $_ -ErrorAction Continue
+}
+finally {
+    $null = Stop-Transcript
+}
+
+# Keep the 30 most recent logs of this job (the folder holds this job's logs only)
+Get-ChildItem -LiteralPath $logDirectory -Filter '*.log' |
+    Sort-Object -Property LastWriteTime -Descending |
+    Select-Object -Skip 30 |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+
+# A non-zero exit code becomes the task's "Last Run Result" in Task Scheduler
+if ($failed) {
+    exit 1
+}
+exit 0
+'@
+
+    # One pass over the template: a value that happens to contain a placeholder name (say a
+    # repository path with '__PRUNE__' in it) is inserted verbatim and never expanded again
+    $placeholders = @{
+        'GENERATED'    = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        'JOBNAME'      = $JobName
+        'LOGDIRECTORY' = (ConvertTo-PowerShellLiteral -Value (Join-Path -Path $LogDirectory -ChildPath $JobName))
+        'REPOSITORY'   = $repositoryLiteral
+        'SOURCE'       = $sourceLiteral
+        'EXCLUDE'      = $excludeArgument
+        'PASSWORDFILE' = $passwordFileLiteral
+        'TIMEOUT'      = $timeoutArgument
+        'PRUNE'        = $pruneBlock
+    }
+    $content = [regex]::Replace($template, '__([A-Z]+)__', {
+            param($match)
+            $key = $match.Groups[1].Value
+            if (-not $placeholders.ContainsKey($key)) {
+                throw "Job script template has an unknown placeholder '__$($key)__'."
+            }
+            return [string]$placeholders[$key]
+        })
+
+    $fullDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($JobDirectory)
+    if (-not (Test-Path -Path $fullDirectory)) {
+        $null = New-Item -Path $fullDirectory -ItemType Directory -Force
+    }
+    $scriptPath = Join-Path -Path $fullDirectory -ChildPath "$JobName.ps1"
+
+    # CRLF line endings and UTF-8 with BOM, the safe combination for Windows PowerShell 5.1
+    $content = ($content -replace '\r?\n', "`r`n")
+    [System.IO.File]::WriteAllText($scriptPath, $content, (New-Object System.Text.UTF8Encoding($true)))
+    return $scriptPath
+}
+
+<#
+    .SYNOPSIS
+    Converts a path to an absolute one, resolved against the current PowerShell location.
+
+    .DESCRIPTION
+    A scheduled task starts in a different working directory, so every path baked into a job
+    must be absolute. Paths that already are ('C:\...', '\\server\share') are returned as
+    given, so a drive that is absent right now (a USB disk) does not fail the scheduling.
+    Anything else goes through the provider (not .NET), so '.\data' means the current
+    PowerShell location, not the process working directory.
+#>
+function Resolve-TamiasAbsolutePath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+
+    if ($Path -match '^[A-Za-z]:\\' -or $Path.StartsWith('\\')) {
+        return $Path
+    }
+    return $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+}
+
+<#
+    .SYNOPSIS
+    Registers (or replaces) the Task Scheduler task that runs a Tamias job script.
+
+    .DESCRIPTION
+    The task runs as the CURRENT user with the Interactive logon type and Limited run level,
+    which a standard user can register without administrator rights or a stored password.
+    Interactive is deliberate: Password and S4U tasks need the "Log on as a batch job" right
+    (Administrators and Backup Operators only, by default), and an S4U task cannot use the
+    user's DPAPI keys, so it could not decrypt the credential file anyway. The trade-off is
+    that the task only runs while the user is logged on; StartWhenAvailable makes a missed run
+    start as soon as possible afterwards.
+
+    The task lives in the root Task Scheduler folder: creating a subfolder may need
+    administrator rights on locked-down machines.
+
+    .PARAMETER JobName
+    Job name; the task is called 'Tamias - <JobName>'.
+
+    .PARAMETER ScriptPath
+    Full path of the job script (from New-TamiasJobScript).
+
+    .PARAMETER At
+    Time of day to run (the date part is ignored by Task Scheduler for recurring triggers).
+
+    .PARAMETER DaysOfWeek
+    Run weekly on these days; when omitted, the task runs daily.
+
+    .OUTPUTS
+    The registered CimInstance (MSFT_ScheduledTask).
+#>
+function Register-TamiasScheduledJob {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidatePattern('^[A-Za-z0-9_-]([A-Za-z0-9 _-]*[A-Za-z0-9_-])?$')]
+        [string]$JobName,
+
+        [Parameter(Mandatory = $true)]
+        [string]$ScriptPath,
+
+        [Parameter(Mandatory = $true)]
+        [datetime]$At,
+
+        [Parameter(Mandatory = $false)]
+        [System.DayOfWeek[]]$DaysOfWeek
+    )
+
+    $taskName = Get-TamiasScheduledTaskName -JobName $JobName
+
+    # Always the Windows PowerShell 5.1 host by full path; never whatever 'powershell' resolves to
+    $powershellExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $actionArguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}"' -f $ScriptPath
+    $action = New-ScheduledTaskAction -Execute $powershellExe -Argument $actionArguments
+
+    if ($DaysOfWeek) {
+        $trigger = New-ScheduledTaskTrigger -Weekly -DaysOfWeek $DaysOfWeek -At $At
+    } else {
+        $trigger = New-ScheduledTaskTrigger -Daily -At $At
+    }
+
+    $userId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
+
+    # No execution time limit (a first backup can take many hours), catch up on missed runs,
+    # keep laptops backing up on battery, and never start a second copy over a running one
+    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+
+    $description = "Tamias scheduled backup '$JobName'. Script: $ScriptPath"
+    return (Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Description $description -Force -ErrorAction Stop)
+}
+
+<#
+    .SYNOPSIS
+    Removes a Tamias scheduled task and its generated job script.
+
+    .PARAMETER JobName
+    Job name given to 'tamias schedule'.
+
+    .PARAMETER JobDirectory
+    Folder holding job scripts; defaults to Get-TamiasJobDirectory.
+
+    .OUTPUTS
+    [PSCustomObject] Name, TaskName, ScriptPath, Removed. Logs are kept on purpose.
+#>
+function Unregister-TamiasScheduledJob {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [ValidatePattern('^[A-Za-z0-9_-]([A-Za-z0-9 _-]*[A-Za-z0-9_-])?$')]
+        [string]$JobName,
+
+        [Parameter(Mandatory = $false)]
+        [string]$JobDirectory = (Get-TamiasJobDirectory)
+    )
+
+    $taskName = Get-TamiasScheduledTaskName -JobName $JobName
+    $existing = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
+    if (-not $existing) {
+        throw "Scheduled job '$JobName' (task '$taskName') was not found."
+    }
+
+    Unregister-ScheduledTask -TaskPath '\' -TaskName $taskName -Confirm:$false -ErrorAction Stop
+
+    $scriptPath = Join-Path -Path $JobDirectory -ChildPath "$JobName.ps1"
+    if (Test-Path -LiteralPath $scriptPath -PathType Leaf) {
+        Remove-Item -LiteralPath $scriptPath -Force
+    }
+
+    return [PSCustomObject]@{
+        Name       = $JobName
+        TaskName   = $taskName
+        ScriptPath = $scriptPath
+        Removed    = $true
+    }
+}
+
+<#
+    .SYNOPSIS
+    Lists the Tamias scheduled tasks of the current user with their run status.
+
+    .OUTPUTS
+    Tamias.ScheduledJob objects: Name, State, NextRunTime, LastRunTime, LastTaskResult,
+    TaskName, ScriptPath, LogDirectory. LastTaskResult 0 means success; 267011 (0x41303)
+    means the task has not run yet.
+#>
+function Get-TamiasScheduledJob {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [string]$JobDirectory = (Get-TamiasJobDirectory),
+
+        [Parameter(Mandatory = $false)]
+        [string]$LogDirectory = (Get-TamiasLogDirectory)
+    )
+
+    $prefix = Get-TamiasScheduledTaskName -JobName ''
+    # No match is not an error here: it just means nothing is scheduled yet
+    $tasks = @(Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.TaskName -and $_.TaskName.StartsWith($prefix) })
+
+    foreach ($task in $tasks) {
+        $name = $task.TaskName.Substring($prefix.Length)
+        $info = Get-ScheduledTaskInfo -TaskPath $task.TaskPath -TaskName $task.TaskName -ErrorAction SilentlyContinue
+
+        $job = [PSCustomObject]@{
+            PSTypeName     = 'Tamias.ScheduledJob'
+            Name           = $name
+            State          = [string]$task.State
+            NextRunTime    = if ($info) { $info.NextRunTime } else { $null }
+            LastRunTime    = if ($info) { $info.LastRunTime } else { $null }
+            LastTaskResult = if ($info) { $info.LastTaskResult } else { $null }
+            TaskName       = $task.TaskName
+            ScriptPath     = Join-Path -Path $JobDirectory -ChildPath "$name.ps1"
+            LogDirectory   = Join-Path -Path $LogDirectory -ChildPath $name
+        }
+        Set-TamiasDefaultDisplay -InputObject $job -PropertyName @('Name', 'State', 'NextRunTime', 'LastRunTime', 'LastTaskResult')
+        $job
+    }
+}

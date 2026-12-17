@@ -26,12 +26,15 @@ function Get-TamiasVersion {
     .DESCRIPTION
     Exposes high-level commands to manage Windows DPAPI-encrypted credential files
     (cred-save, cred-test, cred-rotate, cred-remove) and execute Restic operations
-    (init, backup, verify, restore, gfs-prune, snapshots).
+    (init, backup, verify, restore, gfs-prune, snapshots, ls), and schedules unattended backups
+    with Windows Task Scheduler for the current user, without administrator rights
+    (schedule, unschedule, schedules).
 
     .PARAMETER Action
     The operational command: init, backup, verify, restore, gfs-prune, snapshots, ls,
-    cred-save, cred-test, cred-rotate, cred-remove. 'snapshots' returns Tamias.Snapshot objects
-    and 'ls' returns Tamias.SnapshotEntry objects; the other repository actions return the
+    cred-save, cred-test, cred-rotate, cred-remove, schedule, unschedule, schedules.
+    'snapshots' returns Tamias.Snapshot objects, 'ls' returns Tamias.SnapshotEntry objects and
+    'schedules' returns Tamias.ScheduledJob objects; the other repository actions return the
     restic result (ExitCode, StdOut, StdErr).
 
     .PARAMETER Repository
@@ -90,6 +93,21 @@ function Get-TamiasVersion {
     .PARAMETER KeepYearly
     Number of yearly snapshots to retain in GFS cycle.
 
+    .PARAMETER JobName
+    Name of a scheduled backup job (schedule, unschedule); defaults to 'Backup'. Letters,
+    digits, '_', '-' and inner spaces. The Task Scheduler task is called 'Tamias - <JobName>'.
+
+    .PARAMETER At
+    Time of day the scheduled backup runs (schedule only), e.g. '21:00'.
+
+    .PARAMETER DaysOfWeek
+    Run the scheduled backup weekly on these days (schedule only), e.g. 'Monday','Thursday';
+    when omitted, it runs daily.
+
+    .PARAMETER PruneAfterBackup
+    Make the scheduled job also run gfs-prune, with the -Keep* values given to schedule, after
+    each successful backup (schedule only).
+
     .PARAMETER Version
     Displays current Semantic Version of Tamias.
 
@@ -118,13 +136,19 @@ function Get-TamiasVersion {
 
     .EXAMPLE
     tamias backup -Repository "D:\BackupRepo" -PasswordFile "$env:LOCALAPPDATA\Tamias\repo.cred.xml" -Source "C:\Users\Public\Documents"
+
+    .EXAMPLE
+    tamias schedule -Repository "D:\BackupRepo" -Source "$env:USERPROFILE\Documents" -At '21:00' -PruneAfterBackup
+
+    .EXAMPLE
+    tamias schedules
 #>
 function Invoke-Tamias {
     [CmdletBinding(DefaultParameterSetName = 'ActionSet', SupportsShouldProcess = $true, ConfirmImpact = 'High')]
     [Alias('tamias')]
     param(
         [Parameter(Position = 0, Mandatory = $true, ParameterSetName = 'ActionSet')]
-        [ValidateSet('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'ls', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove')]
+        [ValidateSet('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'ls', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove', 'schedule', 'unschedule', 'schedules')]
         [string]$Action,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
@@ -179,6 +203,19 @@ function Invoke-Tamias {
         [ValidateRange(0, 2147483647)]
         [int]$TimeoutSeconds = 0,
 
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [ValidatePattern('^[A-Za-z0-9_-]([A-Za-z0-9 _-]*[A-Za-z0-9_-])?$')]
+        [string]$JobName = 'Backup',
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [datetime]$At,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [System.DayOfWeek[]]$DaysOfWeek,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [switch]$PruneAfterBackup,
+
         [Parameter(Mandatory = $true, ParameterSetName = 'VersionSet')]
         [switch]$Version,
 
@@ -200,8 +237,16 @@ function Invoke-Tamias {
     if ($Include -and $Action -ne 'restore') {
         throw "Parameter -Include is only supported for the restore action (got '$Action')."
     }
-    if ($Exclude -and $Action -notin @('backup', 'restore')) {
-        throw "Parameter -Exclude is only supported for the backup and restore actions (got '$Action')."
+    if ($Exclude -and $Action -notin @('backup', 'restore', 'schedule')) {
+        throw "Parameter -Exclude is only supported for the backup, restore and schedule actions (got '$Action')."
+    }
+    if ($PSBoundParameters.ContainsKey('JobName') -and $Action -notin @('schedule', 'unschedule')) {
+        throw "Parameter -JobName is only supported for the schedule and unschedule actions (got '$Action')."
+    }
+    foreach ($scheduleParameter in @('At', 'DaysOfWeek', 'PruneAfterBackup')) {
+        if ($PSBoundParameters.ContainsKey($scheduleParameter) -and $Action -ne 'schedule') {
+            throw "Parameter -$scheduleParameter is only supported for the schedule action (got '$Action')."
+        }
     }
     if (($Path -or $Recurse) -and $Action -ne 'ls') {
         throw "Parameters -Path and -Recurse are only supported for the ls action (got '$Action')."
@@ -265,6 +310,123 @@ function Invoke-Tamias {
                     Removed = $true
                 }
             }
+        }
+    }
+
+    # Scheduled jobs: registered with Task Scheduler for the current user, no admin rights needed
+    if ($Action -eq 'schedules') {
+        return (Get-TamiasScheduledJob)
+    }
+
+    if ($Action -eq 'unschedule') {
+        $taskName = Get-TamiasScheduledTaskName -JobName $JobName
+        if (-not ($Force -or $PSCmdlet.ShouldProcess($taskName, 'Remove scheduled task and its job script'))) {
+            Write-Host '[Tamias] Unschedule cancelled.' -ForegroundColor Yellow
+            return
+        }
+        $removed = Unregister-TamiasScheduledJob -JobName $JobName
+        Write-Host "[Tamias] Scheduled job '$JobName' removed (its logs are kept)." -ForegroundColor Yellow
+        return $removed
+    }
+
+    if ($Action -eq 'schedule') {
+        if (-not $Repository) { throw 'Parameter -Repository is required for the schedule action.' }
+        if (-not $Source) { throw 'Parameter -Source is required for the schedule action.' }
+        if (-not $PSBoundParameters.ContainsKey('At')) { throw "Parameter -At is required for the schedule action (e.g. -At '21:00')." }
+        if ($Password) {
+            throw "A scheduled job cannot use -Password: nobody is there to type it. Save it once with 'tamias cred-save', then schedule with -PasswordFile (or the default credential file)."
+        }
+
+        # The task starts in another working directory: every local path must be absolute
+        $jobCredPath = if ([string]::IsNullOrWhiteSpace($PasswordFile)) {
+            Get-DefaultTamiasCredentialPath
+        } else {
+            Resolve-TamiasAbsolutePath -Path $PasswordFile
+        }
+        if (-not (Test-Path -LiteralPath $jobCredPath -PathType Leaf)) {
+            throw "Credential file '$jobCredPath' was not found. Run 'tamias cred-save' first (as the same Windows user the job will run as)."
+        }
+        $credCheck = Test-TamiasCredentialFile -Path $jobCredPath
+        if (-not $credCheck.Valid) {
+            throw "Credential file '$jobCredPath' cannot be decrypted by this user on this machine ($($credCheck.Error)). Save it again with 'tamias cred-save'."
+        }
+
+        # The job imports Tamias by name, so it must be installed, not just imported from source
+        if (-not (Get-Module -ListAvailable -Name 'Tamias')) {
+            throw "Tamias is not installed in a module folder, so a scheduled job could not import it. Install it first (from the repository: 'Invoke-Build Install')."
+        }
+        # The job is a local script: Restricted blocks it and AllSigned requires signing it
+        $effectivePolicy = [string](Get-ExecutionPolicy)
+        if ($effectivePolicy -in @('Restricted', 'AllSigned')) {
+            throw "The effective execution policy is '$effectivePolicy', which would block the generated job script. Allow local scripts for your account, e.g. 'Set-ExecutionPolicy -Scope CurrentUser RemoteSigned' (no admin needed, unless a Group Policy enforces it)."
+        }
+
+        # Local repositories (relative paths) become absolute; drive paths, UNC paths and
+        # backend URLs ('sftp:', 's3:', 'rest:http://...') are kept as given
+        $jobRepository = $Repository
+        if ($Repository -notmatch '^[A-Za-z][A-Za-z0-9+.-]*:' -and -not $Repository.StartsWith('\\')) {
+            $jobRepository = Resolve-TamiasAbsolutePath -Path $Repository
+        }
+        $jobSources = @($Source | ForEach-Object { Resolve-TamiasAbsolutePath -Path $_ })
+
+        $taskName = Get-TamiasScheduledTaskName -JobName $JobName
+        $existingTask = Get-ScheduledTask -TaskPath '\' -TaskName $taskName -ErrorAction SilentlyContinue
+        # Only replacing a job asks for confirmation (like cred-save), but -WhatIf must still
+        # stop a brand-new registration
+        $scheduleOperation = if ($existingTask) { 'Replace existing scheduled job' } else { 'Register scheduled job' }
+        if (($existingTask -or $WhatIfPreference) -and -not ($Force -or $PSCmdlet.ShouldProcess($taskName, $scheduleOperation))) {
+            Write-Host '[Tamias] Schedule cancelled.' -ForegroundColor Yellow
+            return
+        }
+
+        # Keep the previous script so a failed registration leaves the old job exactly as it was
+        $jobScriptPath = Join-Path -Path (Get-TamiasJobDirectory) -ChildPath "$JobName.ps1"
+        $previousScript = $null
+        if (Test-Path -LiteralPath $jobScriptPath -PathType Leaf) {
+            $previousScript = [System.IO.File]::ReadAllBytes($jobScriptPath)
+        }
+
+        $jobScriptParams = @{
+            JobName          = $JobName
+            Repository       = $jobRepository
+            Source           = $jobSources
+            Exclude          = $Exclude
+            PasswordFile     = $jobCredPath
+            PruneAfterBackup = $PruneAfterBackup
+            KeepDaily        = $KeepDaily
+            KeepWeekly       = $KeepWeekly
+            KeepMonthly      = $KeepMonthly
+            KeepYearly       = $KeepYearly
+            TimeoutSeconds   = $TimeoutSeconds
+        }
+        $jobScriptPath = New-TamiasJobScript @jobScriptParams
+
+        try {
+            $null = Register-TamiasScheduledJob -JobName $JobName -ScriptPath $jobScriptPath -At $At -DaysOfWeek $DaysOfWeek
+        }
+        catch {
+            if ($null -ne $previousScript) {
+                [System.IO.File]::WriteAllBytes($jobScriptPath, $previousScript)
+            } else {
+                Remove-Item -LiteralPath $jobScriptPath -Force -ErrorAction SilentlyContinue
+            }
+            throw "Could not register scheduled task '$taskName': $($_.Exception.Message)"
+        }
+
+        $scheduleText = if ($DaysOfWeek) {
+            'Weekly on {0} at {1:HH:mm}' -f ($DaysOfWeek -join ', '), $At
+        } else {
+            'Daily at {0:HH:mm}' -f $At
+        }
+        Write-Host "[Tamias] Scheduled job '$JobName' registered: $scheduleText." -ForegroundColor Green
+        Write-Host '[Tamias] It runs only while you are logged on; a missed run starts as soon as possible afterwards.' -ForegroundColor Cyan
+        return [PSCustomObject]@{
+            Name         = $JobName
+            TaskName     = $taskName
+            Schedule     = $scheduleText
+            Prune        = [bool]$PruneAfterBackup
+            ScriptPath   = $jobScriptPath
+            LogDirectory = Join-Path -Path (Get-TamiasLogDirectory) -ChildPath $JobName
         }
     }
 

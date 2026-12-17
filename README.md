@@ -43,6 +43,7 @@ By leveraging **Restic** as its underlying storage driver, Tamias provides encry
   - [4. Verify Repository Data Integrity](#4-verify-repository-data-integrity)
   - [5. Granular Restoration](#5-granular-restoration)
   - [6. Browse Snapshots](#6-browse-snapshots)
+  - [7. Schedule Unattended Backups](#7-schedule-unattended-backups)
 - [Fluent PowerShell API](#fluent-powershell-api)
 - [Developer Environment & Building](#developer-environment--building)
 - [License & Author](#license--author)
@@ -75,20 +76,25 @@ tamias backup `
 
 ### Automate Backups with Scheduled Tasks
 
-Save a DPAPI-encrypted credential once, then reuse it from a script or scheduled task running as the same user on the same computer:
+Save a DPAPI-encrypted credential once, then let Tamias register the scheduled task for you - no administrator rights, no stored Windows password:
 
 ```powershell
 # Prompts for the password and saves it to %LOCALAPPDATA%\Tamias\repo.cred.xml
 tamias cred-save
 
-# Example scheduled task script: with no -Password/-PasswordFile, the default
-# credential file saved above is used automatically
-tamias backup `
+# Every day at 21:00, back up and then apply the GFS retention policy
+tamias schedule `
   -Repository "D:\Backups\ScheduledRepo" `
-  -Source "C:\Data", "C:\Config"
+  -Source "$env:USERPROFILE\Documents", "$env:USERPROFILE\Projects" `
+  -At "21:00" -PruneAfterBackup
+
+# Status of every Tamias job: State, NextRunTime, LastRunTime, LastTaskResult
+tamias schedules
 ```
 
-The credential file cannot be reused by another Windows user or computer. Passwords are never passed as command-line arguments. Unattended jobs cannot answer confirmation prompts, so destructive actions (`gfs-prune`, `restore`) must be given `-Force` there - see below. Runs have no time limit by default, because an initial backup can take hours; add `-TimeoutSeconds` when a job must not run past a maintenance window.
+The task runs as you, only while you are logged on, and a missed run starts as soon as possible afterwards - see [7. Schedule Unattended Backups](#7-schedule-unattended-backups) for why, and for the logs. The credential file cannot be reused by another Windows user or computer, and passwords are never passed as command-line arguments. Runs have no time limit by default, because an initial backup can take hours; add `-TimeoutSeconds` when a job must not run past a maintenance window.
+
+If you prefer to write the job yourself, unattended scripts cannot answer confirmation prompts, so destructive actions (`gfs-prune`, `restore`) must be given `-Force` there - see below.
 
 ### Apply a GFS Retention Policy
 
@@ -185,6 +191,7 @@ The downloaded archive is verified with SHA256 before extraction. This keeps the
 - **Fluent API:** `New-Tamias` returns a chainable client that stops at the first failed, cancelled or invalid step.
 - **Live Progress:** `backup` and `restore` run Restic with `--json` and show a progress bar (`Write-Progress`) with percentage, files, bytes and time remaining, raise unreadable-file errors as warnings the moment they happen, and finish with a one-line summary (snapshot ID, new/changed files, data added). The raw JSON lines remain available in the returned object's `StdOut`.
 - **Interruptible, Never Orphaned:** Long runs have no time limit unless `-TimeoutSeconds` is given, and Ctrl+C or a timeout stops restic instead of leaving it running in the background. Restic never waits for console input: a missing password fails immediately instead of hanging.
+- **Scheduled Backups without Admin:** `tamias schedule` registers a per-user Task Scheduler job (backup, optional GFS prune, per-run logs) after checking the credential, installation and execution policy it will depend on; `schedules` and `unschedule` manage it.
 - **Native Tab Completion:** Registers dynamic completers for both `Invoke-Tamias` and the `tamias` alias.
 
 ## Installation Guide
@@ -305,6 +312,35 @@ tamias ls -Repository "D:\Backups\CorporateRepo" -SnapshotId "latest" -Path "C:\
 ```
 
 Without `-Path`, `ls` lists the whole snapshot; with `-Path`, only that folder, or everything below it with `-Recurse`.
+
+### 7. Schedule Unattended Backups
+
+```powershell
+# Daily at 21:00 (job name 'Backup' unless -JobName is given)
+tamias schedule -Repository "D:\Backups\CorporateRepo" -Source "C:\Users\Public\Documents" -At "21:00"
+
+# Weekly, with exclusions, GFS prune after each successful backup and a 4-hour limit per restic run
+tamias schedule -JobName "Projects" -Repository "D:\Backups\CorporateRepo" `
+  -Source "C:\Projects" -Exclude "node_modules", "*.tmp" `
+  -At "12:30" -DaysOfWeek Monday, Thursday `
+  -PruneAfterBackup -KeepDaily 7 -KeepWeekly 4 -KeepMonthly 12 -KeepYearly 2 -TimeoutSeconds 14400
+
+tamias schedules                       # Tamias.ScheduledJob objects
+tamias unschedule -JobName "Projects"  # removes the task and its job script, keeps the logs
+```
+
+`schedule` writes a small job script to `%LOCALAPPDATA%\Tamias\jobs\<JobName>.ps1` and registers the Task Scheduler task `Tamias - <JobName>` to run it with Windows PowerShell 5.1. Each run is recorded with `Start-Transcript` in `%LOCALAPPDATA%\Tamias\logs\<JobName>\` (the 30 most recent logs are kept), and a failed run exits with code 1, so it shows up in `tamias schedules` as a non-zero `LastTaskResult` (`267011` means the task has not run yet). Running `schedule` again with the same `-JobName` replaces the job, after confirmation.
+
+Before registering anything, `schedule` checks what would make the job fail at 21:00 instead of now, and refuses with a clear message when:
+
+- `-Password` is given: nobody is there to type it, so the job needs a credential file (`-PasswordFile`, or the default one saved by `tamias cred-save`);
+- the credential file is missing or cannot be decrypted by your user on this machine;
+- Tamias is not installed in a module folder (`Invoke-Build Install`), since the job imports it by name - which also means module upgrades apply to existing jobs automatically;
+- the effective execution policy is `Restricted` or `AllSigned`, which would block the job script (`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` needs no admin rights, unless a Group Policy enforces the policy).
+
+Relative paths are made absolute, since the task starts in another folder.
+
+**Why only while you are logged on:** a task that runs whether or not the user is logged on uses the *Password* or *S4U* logon type, and both require the "Log on as a batch job" right, which only Administrators and Backup Operators have by default ([Microsoft: Security contexts for running tasks](https://learn.microsoft.com/en-us/windows/win32/taskschd/security-contexts-for-running-tasks)). An S4U task also cannot use your DPAPI keys, so it could not decrypt the credential file anyway. Tamias therefore registers an *Interactive* task with limited rights, which any standard user can create for their own account. A console window may flash briefly when the job starts.
 
 > `gfs-prune` permanently deletes data outside the retention window, and `restore` may overwrite existing files at `-Target`; both prompt for confirmation unless `-Force` is passed, and both support `-WhatIf`.
 

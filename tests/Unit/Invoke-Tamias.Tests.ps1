@@ -287,7 +287,7 @@ Describe 'Tamias Module Core Test Suite' {
 
         It 'Rejects -Exclude for actions that have no filters' {
             { Invoke-Tamias -Action 'verify' -Repository 'C:\TestRepo' -Password $script:TestPassword -Exclude '*.tmp' } |
-                Should -Throw -ExpectedMessage '*Exclude is only supported for the backup and restore actions*'
+                Should -Throw -ExpectedMessage '*Exclude is only supported for the backup, restore and schedule actions*'
         }
 
         It 'Returns snapshots as Tamias.Snapshot objects' {
@@ -668,5 +668,305 @@ Describe 'ConvertFrom-ResticTimestamp' {
             param($Value)
             ConvertFrom-ResticTimestamp -Value $Value
         } | Should -BeNullOrEmpty
+    }
+}
+
+Describe 'New-TamiasJobScript' {
+    BeforeEach {
+        $script:JobDir = Join-Path -Path $TestDrive -ChildPath ("jobs-{0}" -f [Guid]::NewGuid().ToString('N'))
+        $script:LogDir = Join-Path -Path $TestDrive -ChildPath 'logs'
+    }
+
+    It 'Writes a script that parses cleanly and embeds hostile values as exact literals' {
+        # Apostrophe, variable syntax, subexpression and a placeholder name: none may be expanded
+        $repo = 'D:\Repo of O''Brien $env:USERNAME $(Get-Date) __PRUNE__'
+        $source = 'C:\Data\it''s'
+        $scriptPath = InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $script:JobDir; Logs = $script:LogDir; Repo = $repo; Src = $source } {
+            param($Dir, $Logs, $Repo, $Src)
+            New-TamiasJobScript -JobName 'Nightly' -Repository $Repo -Source @($Src, 'C:\Other') -Exclude @('*.tmp') -PasswordFile 'C:\Cred\repo.cred.xml' -JobDirectory $Dir -LogDirectory $Logs
+        }
+
+        $scriptPath | Should -Be (Join-Path -Path $script:JobDir -ChildPath 'Nightly.ps1')
+        $tokens = $null
+        $parseErrors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors)
+        $parseErrors | Should -BeNullOrEmpty
+
+        $call = $ast.FindAll({
+                param($node)
+                $node -is [System.Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Invoke-Tamias'
+            }, $true) | Select-Object -First 1
+        $call | Should -Not -BeNullOrEmpty
+        $elements = @($call.CommandElements)
+        $repoArgument = $null
+        for ($i = 0; $i -lt $elements.Count - 1; $i++) {
+            if ($elements[$i] -is [System.Management.Automation.Language.CommandParameterAst] -and $elements[$i].ParameterName -eq 'Repository') {
+                $repoArgument = $elements[$i + 1]
+            }
+        }
+        $repoArgument | Should -BeOfType ([System.Management.Automation.Language.StringConstantExpressionAst])
+        $repoArgument.Value | Should -BeExactly $repo
+
+        $content = [System.IO.File]::ReadAllText($scriptPath)
+        $content | Should -Match ([regex]::Escape("'C:\Data\it''s', 'C:\Other'"))
+        $content | Should -Match ([regex]::Escape("-Exclude @('*.tmp')"))
+        $content | Should -Not -Match 'gfs-prune'
+        $content | Should -Not -Match 'TimeoutSeconds'
+        # Each job logs to its own folder, so rotating its logs never touches another job's
+        $content | Should -Match ([regex]::Escape((Join-Path -Path $script:LogDir -ChildPath 'Nightly')))
+    }
+
+    It 'Writes UTF-8 with a BOM and CRLF line endings for Windows PowerShell 5.1' {
+        $scriptPath = InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $script:JobDir; Logs = $script:LogDir } {
+            param($Dir, $Logs)
+            New-TamiasJobScript -JobName 'Nightly' -Repository 'D:\Repo' -Source 'C:\Data' -PasswordFile 'C:\Cred\repo.cred.xml' -JobDirectory $Dir -LogDirectory $Logs
+        }
+        $bytes = [System.IO.File]::ReadAllBytes($scriptPath)
+        $bytes[0..2] | Should -Be @(0xEF, 0xBB, 0xBF)
+        $text = [System.IO.File]::ReadAllText($scriptPath)
+        ($text -replace "`r`n", '') | Should -Not -Match "`n"
+    }
+
+    It 'Adds a forced gfs-prune and the timeout when requested' {
+        $scriptPath = InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $script:JobDir; Logs = $script:LogDir } {
+            param($Dir, $Logs)
+            New-TamiasJobScript -JobName 'Nightly' -Repository 'D:\Repo' -Source 'C:\Data' -PasswordFile 'C:\Cred\repo.cred.xml' -PruneAfterBackup -KeepDaily 3 -KeepWeekly 2 -KeepMonthly 6 -KeepYearly 5 -TimeoutSeconds 7200 -JobDirectory $Dir -LogDirectory $Logs
+        }
+        $parseErrors = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$null, [ref]$parseErrors)
+        $parseErrors | Should -BeNullOrEmpty
+
+        $content = [System.IO.File]::ReadAllText($scriptPath)
+        $content | Should -Match '-Action gfs-prune .*-KeepDaily 3 -KeepWeekly 2 -KeepMonthly 6 -KeepYearly 5 -TimeoutSeconds 7200 -Force'
+        $content | Should -Match '-Action backup .*-TimeoutSeconds 7200'
+    }
+
+    It 'Rejects job names that are unsafe as file and task names' -TestCases @(
+        @{ Name = '..\evil' }
+        @{ Name = 'a;b' }
+        @{ Name = ' padded ' }
+    ) {
+        param($Name)
+        {
+            InModuleScope -ModuleName 'Tamias' -Parameters @{ Name = $Name; Dir = $script:JobDir } {
+                param($Name, $Dir)
+                New-TamiasJobScript -JobName $Name -Repository 'D:\Repo' -Source 'C:\Data' -PasswordFile 'C:\c.xml' -JobDirectory $Dir
+            }
+        } | Should -Throw
+    }
+}
+
+Describe 'Register-TamiasScheduledJob' {
+    BeforeEach {
+        Mock -ModuleName 'Tamias' -CommandName 'Register-ScheduledTask' -MockWith { [PSCustomObject]@{ TaskName = $TaskName } }
+    }
+
+    It 'Registers a daily, interactive, limited task for the current user without a time limit' {
+        InModuleScope -ModuleName 'Tamias' {
+            $null = Register-TamiasScheduledJob -JobName 'Nightly' -ScriptPath 'C:\Jobs\Nightly.ps1' -At ([datetime]'2026-01-01 21:30')
+        }
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Register-ScheduledTask' -Times 1 -Exactly -ParameterFilter {
+            # Enum-valued CIM properties may surface as names or numbers depending on the host
+            $TaskName -eq 'Tamias - Nightly' -and
+            $TaskPath -eq '\' -and
+            $Force -and
+            @('Interactive', '3') -contains [string]$Principal.LogonType -and
+            @('Limited', '0') -contains [string]$Principal.RunLevel -and
+            $Principal.UserId -eq [System.Security.Principal.WindowsIdentity]::GetCurrent().Name -and
+            $Trigger[0].CimClass.CimClassName -eq 'MSFT_TaskDailyTrigger' -and
+            $Settings.ExecutionTimeLimit -eq 'PT0S' -and
+            $Settings.StartWhenAvailable -and
+            $Action[0].Execute -like '*\System32\WindowsPowerShell\v1.0\powershell.exe' -and
+            $Action[0].Arguments -eq '-NoProfile -NonInteractive -WindowStyle Hidden -File "C:\Jobs\Nightly.ps1"'
+        }
+    }
+
+    It 'Uses a weekly trigger when days of the week are given' {
+        InModuleScope -ModuleName 'Tamias' {
+            $null = Register-TamiasScheduledJob -JobName 'Weekly' -ScriptPath 'C:\Jobs\Weekly.ps1' -At ([datetime]'2026-01-01 08:00') -DaysOfWeek @('Monday', 'Thursday')
+        }
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Register-ScheduledTask' -Times 1 -Exactly -ParameterFilter {
+            $Trigger[0].CimClass.CimClassName -eq 'MSFT_TaskWeeklyTrigger'
+        }
+    }
+}
+
+Describe 'Scheduled job management' {
+    BeforeEach {
+        # Everything per-user (credential, job scripts, logs) lands in TestDrive
+        $script:OriginalLocalAppData = $env:LOCALAPPDATA
+        $env:LOCALAPPDATA = Join-Path -Path $TestDrive -ChildPath ("lad-{0}" -f [Guid]::NewGuid().ToString('N'))
+        $script:JobDir = Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Tamias\jobs'
+        $script:CredPath = Join-Path -Path $env:LOCALAPPDATA -ChildPath 'Tamias\repo.cred.xml'
+        $null = New-Item -Path (Split-Path -Parent $script:CredPath) -ItemType Directory -Force
+        [System.IO.File]::WriteAllText($script:CredPath, 'placeholder')
+
+        Mock -ModuleName 'Tamias' -CommandName 'Test-TamiasCredentialFile' -MockWith { [PSCustomObject]@{ Valid = $true; Error = $null } }
+        Mock -ModuleName 'Tamias' -CommandName 'Get-Module' -ParameterFilter { $ListAvailable } -MockWith { [PSCustomObject]@{ Name = 'Tamias' } }
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ExecutionPolicy' -MockWith { 'RemoteSigned' }
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ScheduledTask' -MockWith { }
+        Mock -ModuleName 'Tamias' -CommandName 'Register-TamiasScheduledJob' -MockWith { [PSCustomObject]@{ TaskName = 'mock' } }
+        # No test may ever reach the real Task Scheduler
+        Mock -ModuleName 'Tamias' -CommandName 'Register-ScheduledTask' -MockWith { throw 'must not register a real task' }
+        Mock -ModuleName 'Tamias' -CommandName 'Unregister-ScheduledTask' -MockWith { throw 'must not unregister a real task' }
+    }
+
+    AfterEach {
+        $env:LOCALAPPDATA = $script:OriginalLocalAppData
+    }
+
+    Context 'schedule' {
+        It 'Generates the job with absolute paths and registers it' {
+            $workDir = Join-Path -Path $TestDrive -ChildPath 'cwd'
+            $null = New-Item -Path $workDir -ItemType Directory -Force
+            Push-Location -Path $workDir
+            try {
+                $job = Invoke-Tamias -Action 'schedule' -Repository '.\repo' -Source '.\data' -At '21:00' -JobName 'Nightly'
+            }
+            finally {
+                Pop-Location
+            }
+
+            $job.Name | Should -Be 'Nightly'
+            $job.TaskName | Should -Be 'Tamias - Nightly'
+            $job.Schedule | Should -Be 'Daily at 21:00'
+            $job.ScriptPath | Should -Be (Join-Path -Path $script:JobDir -ChildPath 'Nightly.ps1')
+
+            $content = [System.IO.File]::ReadAllText($job.ScriptPath)
+            $content | Should -Match ([regex]::Escape("-Repository '" + (Join-Path -Path $workDir -ChildPath 'repo') + "'"))
+            $content | Should -Match ([regex]::Escape("-Source @('" + (Join-Path -Path $workDir -ChildPath 'data') + "')"))
+            $content | Should -Match ([regex]::Escape("-PasswordFile '$($script:CredPath)'"))
+
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Register-TamiasScheduledJob' -Times 1 -Exactly -ParameterFilter {
+                $JobName -eq 'Nightly' -and $At.Hour -eq 21 -and -not $DaysOfWeek
+            }
+        }
+
+        It 'Keeps backend URLs and UNC repositories exactly as given' -TestCases @(
+            @{ Repo = 'sftp:backup@nas:/srv/restic' }
+            @{ Repo = '\\nas\share\restic' }
+        ) {
+            param($Repo)
+            $job = Invoke-Tamias -Action 'schedule' -Repository $Repo -Source 'C:\Data' -At '21:00'
+            $literal = "'" + $Repo.Replace("'", "''") + "'"
+            [System.IO.File]::ReadAllText($job.ScriptPath) | Should -Match ([regex]::Escape("-Repository $literal"))
+        }
+
+        It 'Refuses -Password, since nobody can type it at run time' {
+            $secure = New-TestSecureString -PlainText 'Pass'
+            { Invoke-Tamias -Action 'schedule' -Repository 'D:\Repo' -Source 'C:\Data' -At '21:00' -Password $secure } |
+                Should -Throw -ExpectedMessage '*cannot use -Password*'
+        }
+
+        It 'Refuses when no credential file exists' {
+            Remove-Item -LiteralPath $script:CredPath -Force
+            { Invoke-Tamias -Action 'schedule' -Repository 'D:\Repo' -Source 'C:\Data' -At '21:00' } |
+                Should -Throw -ExpectedMessage "*cred-save*"
+        }
+
+        It 'Refuses a credential file this user cannot decrypt' {
+            Mock -ModuleName 'Tamias' -CommandName 'Test-TamiasCredentialFile' -MockWith { [PSCustomObject]@{ Valid = $false; Error = 'Key not valid' } }
+            { Invoke-Tamias -Action 'schedule' -Repository 'D:\Repo' -Source 'C:\Data' -At '21:00' } |
+                Should -Throw -ExpectedMessage '*cannot be decrypted*'
+        }
+
+        It 'Refuses when Tamias is not installed as a module' {
+            Mock -ModuleName 'Tamias' -CommandName 'Get-Module' -ParameterFilter { $ListAvailable } -MockWith { $null }
+            { Invoke-Tamias -Action 'schedule' -Repository 'D:\Repo' -Source 'C:\Data' -At '21:00' } |
+                Should -Throw -ExpectedMessage '*not installed*'
+        }
+
+        It 'Refuses an execution policy that would block the job script' -TestCases @(
+            @{ Policy = 'Restricted' }
+            @{ Policy = 'AllSigned' }
+        ) {
+            param($Policy)
+            Mock -ModuleName 'Tamias' -CommandName 'Get-ExecutionPolicy' -MockWith { $Policy }
+            { Invoke-Tamias -Action 'schedule' -Repository 'D:\Repo' -Source 'C:\Data' -At '21:00' } |
+                Should -Throw -ExpectedMessage "*'$Policy'*"
+        }
+
+        It 'Requires -At' {
+            { Invoke-Tamias -Action 'schedule' -Repository 'D:\Repo' -Source 'C:\Data' } |
+                Should -Throw -ExpectedMessage '*-At is required*'
+        }
+
+        It 'Registers nothing under -WhatIf' {
+            $null = Invoke-Tamias -Action 'schedule' -Repository 'D:\Repo' -Source 'C:\Data' -At '21:00' -WhatIf
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Register-TamiasScheduledJob' -Times 0 -Exactly
+            Test-Path -LiteralPath (Join-Path -Path $script:JobDir -ChildPath 'Backup.ps1') | Should -BeFalse
+        }
+
+        It 'Restores the previous job script when registration fails' {
+            $null = New-Item -Path $script:JobDir -ItemType Directory -Force
+            $scriptPath = Join-Path -Path $script:JobDir -ChildPath 'Backup.ps1'
+            [System.IO.File]::WriteAllText($scriptPath, 'previous job')
+            Mock -ModuleName 'Tamias' -CommandName 'Get-ScheduledTask' -MockWith { [PSCustomObject]@{ TaskName = 'Tamias - Backup' } }
+            Mock -ModuleName 'Tamias' -CommandName 'Register-TamiasScheduledJob' -MockWith { throw 'Access is denied' }
+
+            { Invoke-Tamias -Action 'schedule' -Repository 'D:\Repo' -Source 'C:\Data' -At '21:00' -Force } |
+                Should -Throw -ExpectedMessage '*Access is denied*'
+            [System.IO.File]::ReadAllText($scriptPath) | Should -Be 'previous job'
+        }
+
+        It 'Removes a brand-new job script when registration fails' {
+            Mock -ModuleName 'Tamias' -CommandName 'Register-TamiasScheduledJob' -MockWith { throw 'Access is denied' }
+            { Invoke-Tamias -Action 'schedule' -Repository 'D:\Repo' -Source 'C:\Data' -At '21:00' } | Should -Throw
+            Test-Path -LiteralPath (Join-Path -Path $script:JobDir -ChildPath 'Backup.ps1') | Should -BeFalse
+        }
+
+        It 'Rejects schedule-only parameters on other actions' -TestCases @(
+            @{ Splat = @{ JobName = 'Nightly' } }
+            @{ Splat = @{ At = '21:00' } }
+            @{ Splat = @{ PruneAfterBackup = $true } }
+        ) {
+            param($Splat)
+            { Invoke-Tamias -Action 'backup' -Repository 'D:\Repo' -Source 'C:\Data' @Splat } |
+                Should -Throw -ExpectedMessage '*only supported*'
+        }
+    }
+
+    Context 'unschedule and schedules' {
+        It 'Removes the task and its job script' {
+            $null = New-Item -Path $script:JobDir -ItemType Directory -Force
+            $scriptPath = Join-Path -Path $script:JobDir -ChildPath 'Nightly.ps1'
+            [System.IO.File]::WriteAllText($scriptPath, 'job')
+            Mock -ModuleName 'Tamias' -CommandName 'Get-ScheduledTask' -MockWith { [PSCustomObject]@{ TaskName = 'Tamias - Nightly' } }
+            Mock -ModuleName 'Tamias' -CommandName 'Unregister-ScheduledTask' -MockWith { }
+
+            $removed = Invoke-Tamias -Action 'unschedule' -JobName 'Nightly' -Force
+
+            $removed.Removed | Should -BeTrue
+            Test-Path -LiteralPath $scriptPath | Should -BeFalse
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Unregister-ScheduledTask' -Times 1 -Exactly -ParameterFilter { $TaskName -eq 'Tamias - Nightly' }
+        }
+
+        It 'Fails clearly when the job does not exist' {
+            { Invoke-Tamias -Action 'unschedule' -JobName 'Missing' -Force } | Should -Throw -ExpectedMessage "*'Missing'*not found*"
+        }
+
+        It 'Lists only Tamias tasks, with their run status' {
+            Mock -ModuleName 'Tamias' -CommandName 'Get-ScheduledTask' -MockWith {
+                [PSCustomObject]@{ TaskName = 'Tamias - Nightly'; TaskPath = '\'; State = 'Ready' }
+                [PSCustomObject]@{ TaskName = 'SomeoneElse'; TaskPath = '\'; State = 'Ready' }
+            }
+            Mock -ModuleName 'Tamias' -CommandName 'Get-ScheduledTaskInfo' -MockWith {
+                [PSCustomObject]@{ NextRunTime = [datetime]'2026-12-17 21:00'; LastRunTime = [datetime]'2026-12-16 21:00'; LastTaskResult = 0 }
+            }
+
+            $jobs = @(Invoke-Tamias -Action 'schedules')
+
+            $jobs.Count | Should -Be 1
+            $jobs[0].PSObject.TypeNames | Should -Contain 'Tamias.ScheduledJob'
+            $jobs[0].Name | Should -Be 'Nightly'
+            $jobs[0].LastTaskResult | Should -Be 0
+            $jobs[0].ScriptPath | Should -Be (Join-Path -Path $script:JobDir -ChildPath 'Nightly.ps1')
+        }
+
+        It 'Returns nothing when no job is scheduled' {
+            @(Invoke-Tamias -Action 'schedules').Count | Should -Be 0
+        }
     }
 }
