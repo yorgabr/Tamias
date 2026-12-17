@@ -1,10 +1,7 @@
 ﻿<#
     .SYNOPSIS
-    Executes Restic subprocesses securely, capturing STDOUT/STDERR and handling stale repository locks.
-
-    .DESCRIPTION
-    Spawns restic process with redirected streams and environment variables for non-interactive execution.
-    Output is captured in full and echoed to the console once the process exits.
+    Runs restic once: spawns it with redirected streams and environment variables, captures its
+    output and returns the result. Lock handling lives in Invoke-ResticProcess.
 
     .PARAMETER Arguments
     Array of command line options to feed to the binary.
@@ -15,9 +12,6 @@
     .PARAMETER TimeoutSeconds
     Maximum time to wait before terminating restic. 0 (the default) means no limit: an initial
     backup or a large prune can legitimately run for hours. Ctrl+C always stops restic cleanly.
-
-    .PARAMETER SuppressAutoUnlock
-    Internal recursion guard: prevents an unlock retry from itself triggering another unlock attempt.
 
     .PARAMETER CaptureOnly
     Captures stdout without echoing it to the console, for machine-readable output (e.g.
@@ -31,7 +25,7 @@
     .OUTPUTS
     [PSCustomObject] with ExitCode, StdOut, and StdErr properties.
 #>
-function Invoke-ResticProcess {
+function Invoke-ResticProcessOnce {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)]
@@ -43,9 +37,6 @@ function Invoke-ResticProcess {
         [Parameter(Mandatory = $false)]
         [ValidateRange(0, 2147483647)]
         [int]$TimeoutSeconds = 0,
-
-        [Parameter(Mandatory = $false)]
-        [switch]$SuppressAutoUnlock,
 
         [Parameter(Mandatory = $false)]
         [scriptblock]$OutputLineHandler,
@@ -154,8 +145,8 @@ function Invoke-ResticProcess {
         # Reached on timeout, on Ctrl+C (pipeline stop) and on any other error: never leave
         # restic running in the background, still holding the repository lock. restic treats
         # the lock of a dead process as stale at once on the same host (after 30 minutes from
-        # other hosts), so 'restic unlock' - and this function's auto-unlock on the next
-        # run - can clear it.
+        # other hosts), so 'restic unlock' - and Invoke-ResticProcess's auto-unlock on the
+        # next run - can clear it.
         if ($started -and -not $process.HasExited) {
             try {
                 $process.Kill()
@@ -179,22 +170,126 @@ function Invoke-ResticProcess {
         if ($line) { Write-Warning $line }
     }
 
-    # Detect a lock conflict primarily by restic's stderr message, which is stable across
-    # versions: the pinned 0.16.4 returns the generic exit code 1 for every failure type.
-    # From restic 0.17.0 on, exit code 11 also signals "repository already locked", so it is
-    # accepted too - but never "any non-zero exit", which would unlock on unrelated failures
-    # (wrong password, network error, full disk, or another job legitimately holding the lock).
-    $isLockConflict = ($exitCode -eq 11) -or ($stdErrText -match 'repository is already locked') -or ($stdErrText -match 'unable to create lock')
-    if ($exitCode -ne 0 -and $isLockConflict -and -not $SuppressAutoUnlock -and $Arguments -notcontains 'unlock') {
-        Write-Warning 'Repository lock conflict detected. Attempting unlock routine to ensure repository idempotency...'
-        if ($Environment.ContainsKey('RESTIC_REPOSITORY')) {
-            $null = Invoke-ResticProcess -Arguments @('unlock') -Environment $Environment -SuppressAutoUnlock
-        }
-    }
-
     return [PSCustomObject]@{
         ExitCode = $exitCode
         StdOut   = $stdOutText
         StdErr   = $stdErrText
     }
+}
+
+<#
+    .SYNOPSIS
+    Tells whether a failed restic run failed only because the repository was locked.
+
+    .DESCRIPTION
+    Detects a lock conflict primarily by restic's stderr message, which is stable across
+    versions: the pinned 0.16.4 returns the generic exit code 1 for every failure type. From
+    restic 0.17.0 on, exit code 11 also signals "repository already locked", so it is accepted
+    too - but never "any non-zero exit", which would unlock and retry on unrelated failures
+    (wrong password, network error, full disk).
+
+    .PARAMETER Result
+    A result object from Invoke-ResticProcessOnce (ExitCode, StdErr).
+#>
+function Test-ResticLockConflict {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [psobject]$Result
+    )
+
+    if ($Result.ExitCode -eq 0) {
+        return $false
+    }
+    return (($Result.ExitCode -eq 11) -or ($Result.StdErr -match 'repository is already locked') -or ($Result.StdErr -match 'unable to create lock'))
+}
+
+<#
+    .SYNOPSIS
+    Executes Restic subprocesses securely, capturing STDOUT/STDERR and handling stale repository locks.
+
+    .DESCRIPTION
+    Runs restic through Invoke-ResticProcessOnce. When the run fails only because the
+    repository is locked, it runs 'restic unlock' and, if that succeeds, retries the original
+    command ONCE.
+
+    restic does not skip stale locks when it locks the repository - a lock left by a crashed
+    or killed run blocks every later run until 'restic unlock' removes it - so without the
+    retry a scheduled backup would fail once after every crash. 'unlock' removes only stale
+    locks (a dead process on this host, or older than 30 minutes from another host), never one
+    held by a live run, so a repository genuinely in use by another job stays locked and the
+    retry fails with the same conflict; it is not retried again. Retrying is safe for every
+    restic command Tamias runs: restic takes the lock before doing any work, so the failed
+    attempt changed nothing. The retry gets its own -TimeoutSeconds budget.
+
+    .PARAMETER Arguments
+    Array of command line options to feed to the binary.
+
+    .PARAMETER Environment
+    Hashtable containing environment variables (e.g., RESTIC_REPOSITORY, RESTIC_PASSWORD).
+
+    .PARAMETER TimeoutSeconds
+    Maximum time for each restic run (the command, the unlock and the retry); 0 = no limit.
+
+    .PARAMETER SuppressAutoUnlock
+    Never unlock or retry; return the first result as is.
+
+    .PARAMETER CaptureOnly
+    Captures stdout without echoing it to the console (see Invoke-ResticProcessOnce).
+
+    .PARAMETER OutputLineHandler
+    Script block invoked with each stdout line as it arrives (see Invoke-ResticProcessOnce).
+
+    .OUTPUTS
+    [PSCustomObject] with ExitCode, StdOut, and StdErr properties - of the retry, when one ran.
+#>
+function Invoke-ResticProcess {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string[]]$Arguments,
+
+        [Parameter(Mandatory = $false)]
+        [hashtable]$Environment = @{},
+
+        [Parameter(Mandatory = $false)]
+        [ValidateRange(0, 2147483647)]
+        [int]$TimeoutSeconds = 0,
+
+        [Parameter(Mandatory = $false)]
+        [switch]$SuppressAutoUnlock,
+
+        [Parameter(Mandatory = $false)]
+        [scriptblock]$OutputLineHandler,
+
+        [Parameter(Mandatory = $false)]
+        [switch]$CaptureOnly
+    )
+
+    $runParams = @{
+        Arguments         = $Arguments
+        Environment       = $Environment
+        TimeoutSeconds    = $TimeoutSeconds
+        OutputLineHandler = $OutputLineHandler
+        CaptureOnly       = $CaptureOnly
+    }
+    $result = Invoke-ResticProcessOnce @runParams
+
+    $canRecover = (-not $SuppressAutoUnlock) -and ($Arguments -notcontains 'unlock') -and $Environment.ContainsKey('RESTIC_REPOSITORY')
+    if (-not $canRecover -or -not (Test-ResticLockConflict -Result $result)) {
+        return $result
+    }
+
+    Write-Warning '[Tamias] Repository is locked. Removing stale locks (left by restic runs that no longer exist) and retrying once...'
+    $unlockResult = Invoke-ResticProcessOnce -Arguments @('unlock') -Environment $Environment -TimeoutSeconds $TimeoutSeconds
+    if ($unlockResult.ExitCode -ne 0) {
+        Write-Warning "[Tamias] 'restic unlock' failed with exit code $($unlockResult.ExitCode); not retrying."
+        return $result
+    }
+
+    $retryResult = Invoke-ResticProcessOnce @runParams
+    if (Test-ResticLockConflict -Result $retryResult) {
+        Write-Warning '[Tamias] The repository is still locked: another restic run (on this or another computer) is using it right now. Try again when it finishes; a lock left by a crashed run on another computer becomes removable after 30 minutes.'
+    }
+    return $retryResult
 }

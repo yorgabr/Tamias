@@ -1015,3 +1015,110 @@ Describe 'Tab completion' {
         (@($texts) -join '|') | Should -Be (@($Expected) -join '|')
     }
 }
+
+Describe 'Invoke-ResticProcess lock recovery' {
+    BeforeEach {
+        $script:RepoEnv = @{ RESTIC_REPOSITORY = 'C:\TestRepo'; RESTIC_PASSWORD = 'secret' }
+        $script:Locked = [PSCustomObject]@{ ExitCode = 1; StdOut = ''; StdErr = 'unable to create lock in backend: repository is already locked by PID 4242 on HOST by user' }
+        $script:Success = [PSCustomObject]@{ ExitCode = 0; StdOut = 'done'; StdErr = '' }
+        # One queue of results for the command itself; 'unlock' succeeds unless a test says otherwise
+        $script:CommandResults = New-Object System.Collections.Queue
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -ParameterFilter { $Arguments[0] -ne 'unlock' } -MockWith { $script:CommandResults.Dequeue() }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -ParameterFilter { $Arguments[0] -eq 'unlock' } -MockWith { [PSCustomObject]@{ ExitCode = 0; StdOut = 'successfully removed locks'; StdErr = '' } }
+    }
+
+    It 'Removes stale locks and retries the command once, returning the retry result' {
+        $script:CommandResults.Enqueue($script:Locked)
+        $script:CommandResults.Enqueue($script:Success)
+
+        $result = InModuleScope -ModuleName 'Tamias' -Parameters @{ RepoEnv = $script:RepoEnv } {
+            param($RepoEnv)
+            Invoke-ResticProcess -Arguments @('backup', 'C:\Data') -Environment $RepoEnv 3>$null
+        }
+
+        $result.ExitCode | Should -Be 0
+        $result.StdOut | Should -Be 'done'
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -ParameterFilter { $Arguments[0] -eq 'unlock' } -Times 1 -Exactly
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -ParameterFilter { $Arguments[0] -eq 'backup' } -Times 2 -Exactly
+    }
+
+    It 'Gives the retry the same handler, capture mode and timeout as the first run' {
+        $script:CommandResults.Enqueue($script:Locked)
+        $script:CommandResults.Enqueue($script:Success)
+
+        $null = InModuleScope -ModuleName 'Tamias' -Parameters @{ RepoEnv = $script:RepoEnv } {
+            param($RepoEnv)
+            Invoke-ResticProcess -Arguments @('snapshots', '--json') -Environment $RepoEnv -TimeoutSeconds 90 -CaptureOnly -OutputLineHandler { param($line) } 3>$null
+        }
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -Times 2 -Exactly -ParameterFilter {
+            $Arguments[0] -eq 'snapshots' -and $CaptureOnly -and $TimeoutSeconds -eq 90 -and $null -ne $OutputLineHandler
+        }
+    }
+
+    It 'Recognizes exit code 11 (restic 0.17+) as a lock conflict' {
+        $script:CommandResults.Enqueue([PSCustomObject]@{ ExitCode = 11; StdOut = ''; StdErr = '' })
+        $script:CommandResults.Enqueue($script:Success)
+
+        $result = InModuleScope -ModuleName 'Tamias' -Parameters @{ RepoEnv = $script:RepoEnv } {
+            param($RepoEnv)
+            Invoke-ResticProcess -Arguments @('forget', '--prune') -Environment $RepoEnv 3>$null
+        }
+
+        $result.ExitCode | Should -Be 0
+    }
+
+    It 'Retries only once, and explains, when another run still holds the lock' {
+        $script:CommandResults.Enqueue($script:Locked)
+        $script:CommandResults.Enqueue($script:Locked)
+
+        # Warnings merged into the output (3>&1) so the test can inspect them
+        $output = InModuleScope -ModuleName 'Tamias' -Parameters @{ RepoEnv = $script:RepoEnv } {
+            param($RepoEnv)
+            Invoke-ResticProcess -Arguments @('backup', 'C:\Data') -Environment $RepoEnv 3>&1
+        }
+        $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] } | ForEach-Object { $_.Message })
+        $result = @($output | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })[-1]
+
+        $result.ExitCode | Should -Be 1
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -ParameterFilter { $Arguments[0] -eq 'backup' } -Times 2 -Exactly
+        ($warnings -join ' ') | Should -Match 'still locked'
+    }
+
+    It 'Does not retry when the unlock itself fails' {
+        $script:CommandResults.Enqueue($script:Locked)
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -ParameterFilter { $Arguments[0] -eq 'unlock' } -MockWith { [PSCustomObject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Fatal: wrong password' } }
+
+        $result = InModuleScope -ModuleName 'Tamias' -Parameters @{ RepoEnv = $script:RepoEnv } {
+            param($RepoEnv)
+            Invoke-ResticProcess -Arguments @('backup', 'C:\Data') -Environment $RepoEnv 3>$null
+        }
+
+        $result.StdErr | Should -Match 'already locked'
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -ParameterFilter { $Arguments[0] -eq 'backup' } -Times 1 -Exactly
+    }
+
+    It 'Neither unlocks nor retries on failures that are not lock conflicts' {
+        $script:CommandResults.Enqueue([PSCustomObject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Fatal: wrong password or no key found' })
+
+        $result = InModuleScope -ModuleName 'Tamias' -Parameters @{ RepoEnv = $script:RepoEnv } {
+            param($RepoEnv)
+            Invoke-ResticProcess -Arguments @('backup', 'C:\Data') -Environment $RepoEnv 3>$null
+        }
+
+        $result.ExitCode | Should -Be 1
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -ParameterFilter { $Arguments[0] -eq 'unlock' } -Times 0 -Exactly
+    }
+
+    It 'Leaves the result alone with -SuppressAutoUnlock' {
+        $script:CommandResults.Enqueue($script:Locked)
+
+        $result = InModuleScope -ModuleName 'Tamias' -Parameters @{ RepoEnv = $script:RepoEnv } {
+            param($RepoEnv)
+            Invoke-ResticProcess -Arguments @('backup', 'C:\Data') -Environment $RepoEnv -SuppressAutoUnlock 3>$null
+        }
+
+        $result.ExitCode | Should -Be 1
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -ParameterFilter { $Arguments[0] -eq 'unlock' } -Times 0 -Exactly
+    }
+}

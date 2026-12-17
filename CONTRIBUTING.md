@@ -43,7 +43,7 @@ The first of these shipped as a real bug in Tamias; the others were caught in re
 * **`$null` becomes `""` in .NET calls:** PowerShell passes an empty string for a `$null` string argument. Use `[NullString]::Value` when a .NET method needs a real null (e.g. `File.Replace` without a backup file).
 * **Native commands and `$ErrorActionPreference = 'Stop'`:** with stderr redirected (`git ... 2>$null`), any stderr line becomes a terminating error. Check `$LASTEXITCODE` instead.
 * **Relative paths in .NET calls:** .NET resolves them against the process working directory, not PowerShell's current location. Resolve them first with `$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath()`.
-* **Encoding:** PowerShell 5.1 reads `.ps1`/`.psd1` files without a BOM as ANSI. Keep source files ASCII-only.
+* **Encoding:** PowerShell 5.1 reads `.ps1`/`.psm1`/`.psd1` files without a BOM as ANSI, mangling any non-ASCII character. Save every PowerShell file as UTF-8 **with** BOM (CRLF line endings), and still prefer ASCII-only content. Files copied from a browser download also carry the "downloaded from the internet" mark, which makes `RemoteSigned` refuse to load them: run `Unblock-File` on them.
 
 ---
 
