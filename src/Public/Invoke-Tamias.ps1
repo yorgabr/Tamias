@@ -29,8 +29,10 @@ function Get-TamiasVersion {
     (init, backup, verify, restore, gfs-prune, snapshots).
 
     .PARAMETER Action
-    The operational command: init, backup, verify, restore, gfs-prune, snapshots,
-    cred-save, cred-test, cred-rotate, cred-remove.
+    The operational command: init, backup, verify, restore, gfs-prune, snapshots, ls,
+    cred-save, cred-test, cred-rotate, cred-remove. 'snapshots' returns Tamias.Snapshot objects
+    and 'ls' returns Tamias.SnapshotEntry objects; the other repository actions return the
+    restic result (ExitCode, StdOut, StdErr).
 
     .PARAMETER Repository
     Target directory path or remote URL for the Restic repository. Required for all repository
@@ -59,6 +61,14 @@ function Get-TamiasVersion {
     Windows paths. For backup, use normal Windows paths (e.g. 'C:\Data\cache', '*.tmp'). For
     restore, Windows paths are converted to restic's snapshot form ('/C/Data/cache')
     automatically.
+
+    .PARAMETER Path
+    Folder to list with 'ls' (default: the whole snapshot), as a Windows path such as
+    'C:\Users\Public' - converted to restic's snapshot form automatically.
+
+    .PARAMETER Recurse
+    With 'ls' and -Path, also list everything below that folder (without -Path, restic
+    already lists the whole snapshot recursively).
 
     .PARAMETER Include
     Paths or patterns to restore instead of the whole snapshot (restore only), matched
@@ -114,7 +124,7 @@ function Invoke-Tamias {
     [Alias('tamias')]
     param(
         [Parameter(Position = 0, Mandatory = $true, ParameterSetName = 'ActionSet')]
-        [ValidateSet('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove')]
+        [ValidateSet('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'ls', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove')]
         [string]$Action,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
@@ -137,6 +147,12 @@ function Invoke-Tamias {
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [string[]]$Include,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [string]$Path,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [switch]$Recurse,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [string]$Target,
@@ -186,6 +202,14 @@ function Invoke-Tamias {
     }
     if ($Exclude -and $Action -notin @('backup', 'restore')) {
         throw "Parameter -Exclude is only supported for the backup and restore actions (got '$Action')."
+    }
+    if (($Path -or $Recurse) -and $Action -ne 'ls') {
+        throw "Parameters -Path and -Recurse are only supported for the ls action (got '$Action')."
+    }
+    # An explicitly passed but empty -Include (e.g. a pipeline filter that matched nothing) would
+    # otherwise fall through to "no filter" and restore the WHOLE snapshot
+    if ($PSBoundParameters.ContainsKey('Include') -and -not @($Include | Where-Object { $_ }).Count) {
+        throw 'Parameter -Include was given but is empty; refusing to restore the whole snapshot. Omit -Include to restore everything.'
     }
 
     # Handle standalone DPAPI credential lifecycle actions that do not require a Restic repository
@@ -457,7 +481,19 @@ function Invoke-Tamias {
             $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds
         }
         'snapshots' {
-            $result = Invoke-ResticProcess -Arguments @('snapshots') -Environment $envMap -TimeoutSeconds $TimeoutSeconds
+            $result = Invoke-ResticProcess -Arguments @('snapshots', '--json') -Environment $envMap -TimeoutSeconds $TimeoutSeconds -CaptureOnly
+        }
+        'ls' {
+            # restic only accepts absolute snapshot-form folders here ('/C/Users/...')
+            $cliArgs = @('ls', $SnapshotId)
+            if ($Path) {
+                $cliArgs += ConvertTo-ResticSnapshotPattern -Pattern $Path
+            }
+            $cliArgs += '--json'
+            if ($Recurse) {
+                $cliArgs += '--recursive'
+            }
+            $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds -CaptureOnly
         }
         default {
             throw "[Tamias] Action '$Action' is recognized but has no implementation."
@@ -470,6 +506,18 @@ function Invoke-Tamias {
 
     if ($result.ExitCode -ne 0) {
         Write-Error "[Tamias] Action '$Action' failed with exit code $($result.ExitCode)."
+        if ($Action -in @('snapshots', 'ls')) {
+            # These actions return objects; a raw result on failure would mix types in the pipeline
+            return
+        }
+        return $result
+    }
+
+    # Listing actions return objects, ready for Where-Object/Sort-Object and for feeding a
+    # Tamias.SnapshotEntry's Path straight into 'restore -Include'
+    switch ($Action) {
+        'snapshots' { return (ConvertFrom-ResticSnapshotsJson -Json $result.StdOut) }
+        'ls' { return (ConvertFrom-ResticLsJson -Text $result.StdOut) }
     }
 
     return $result

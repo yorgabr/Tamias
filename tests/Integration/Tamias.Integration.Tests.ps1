@@ -258,6 +258,46 @@ Describe 'Fluent Builder Interface (New-Tamias)' {
         }
     }
 
+    It 'Returns snapshot objects from Snapshots(), including none for an empty repository' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
+            [PSCustomObject]@{ PSTypeName = 'Tamias.Snapshot'; Id = 'aaaaaaaa' }
+        }
+        $found = (New-Tamias -Repository 'C:\FluentRepo').Snapshots().Result()
+        @($found).Count | Should -Be 1
+        @($found)[0].Id | Should -Be 'aaaaaaaa'
+
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith { }
+        { (New-Tamias -Repository 'C:\FluentRepo').Snapshots() } | Should -Not -Throw
+        @((New-Tamias -Repository 'C:\FluentRepo').Snapshots().Result()).Count | Should -Be 0
+    }
+
+    It 'Stops the chain when Snapshots() fails' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
+            Write-Error "[Tamias] Action 'snapshots' failed with exit code 1."
+        }
+        { (New-Tamias -Repository 'C:\FluentRepo').Snapshots() } | Should -Throw -ExpectedMessage "*'snapshots' failed with exit code 1*"
+    }
+
+    It 'Forwards SnapshotId, Path and Recurse from Ls()' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith { }
+        $null = (New-Tamias -Repository 'C:\FluentRepo').Ls('abc1234', 'C:\Users\Public', $true)
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'ls' -and $SnapshotId -eq 'abc1234' -and $Path -eq 'C:\Users\Public' -and $Recurse
+        }
+    }
+
+    It 'Refuses an empty Include in Restore() instead of restoring the whole snapshot' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        $nothingSelected = @()
+        $client = (New-Tamias -Repository 'C:\FluentRepo').WithPassword((New-TestSecureString -PlainText 'Secret')).WithForce($true)
+
+        { $client.Restore('C:\Target', 'latest', $null) } | Should -Throw -ExpectedMessage '*Include was given but is empty*'
+        { $client.Restore('C:\Target', 'latest', $nothingSelected) } | Should -Throw -ExpectedMessage '*Include was given but is empty*'
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly
+    }
+
     It 'Leaves destructive steps to ShouldProcess unless WithForce() is used' {
         # Destructive fluent steps must neither suppress confirmation (no hard-coded -Confirm:$false)
         # nor force it on their own: -Force is passed only after WithForce()

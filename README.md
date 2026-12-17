@@ -42,6 +42,7 @@ By leveraging **Restic** as its underlying storage driver, Tamias provides encry
   - [3. Run GFS Retention Maintenance](#3-run-gfs-retention-maintenance)
   - [4. Verify Repository Data Integrity](#4-verify-repository-data-integrity)
   - [5. Granular Restoration](#5-granular-restoration)
+  - [6. Browse Snapshots](#6-browse-snapshots)
 - [Fluent PowerShell API](#fluent-powershell-api)
 - [Developer Environment & Building](#developer-environment--building)
 - [License & Author](#license--author)
@@ -139,6 +140,20 @@ tamias restore `
 ```
 
 Inside a snapshot, restic stores `C:\Users\...` as `/C/Users/...`, and its restore filters only match that form - a plain Windows path silently matches nothing. Tamias converts Windows paths for you; paths already in `/C/...` form and relative patterns such as `*.docx` are passed through. Files are restored under `-Target` with their full original path, e.g. `C:\RestoredFiles\C\Users\Public\Documents\report.docx`.
+
+`snapshots` and `ls` return PowerShell objects, so finding what to restore is ordinary pipeline work. `ls` reports paths in Windows form, ready to pass to `-Include`:
+
+```powershell
+# Snapshots from the last week
+tamias snapshots -Repository "D:\Backups\CorporateRepo" |
+  Where-Object Time -gt (Get-Date).AddDays(-7)
+
+# Every .docx in the latest snapshot that changed this month, restored in one go
+$wanted = tamias ls -Repository "D:\Backups\CorporateRepo" -Path "C:\Users\Public\Documents" -Recurse |
+  Where-Object { $_.Type -eq 'file' -and $_.Path -like '*.docx' -and $_.ModifiedTime -gt (Get-Date -Day 1) }
+
+tamias restore -Repository "D:\Backups\CorporateRepo" -Target "C:\RestoredFiles" -Include $wanted.Path
+```
 
 ### Periodically Verify Repository Integrity
 
@@ -279,6 +294,18 @@ Restore only part of a snapshot:
 tamias restore -Repository "D:\Backups\CorporateRepo" -Target "C:\RestoredFiles" -Include "C:\Users\Public\Documents"
 ```
 
+### 6. Browse Snapshots
+
+```powershell
+# Tamias.Snapshot objects: Id, Time, Hostname, Paths (plus Username, Tags, FullId)
+tamias snapshots -Repository "D:\Backups\CorporateRepo"
+
+# Tamias.SnapshotEntry objects: Type, Size, ModifiedTime, Path (plus Name, SnapshotPath)
+tamias ls -Repository "D:\Backups\CorporateRepo" -SnapshotId "latest" -Path "C:\Users\Public"
+```
+
+Without `-Path`, `ls` lists the whole snapshot; with `-Path`, only that folder, or everything below it with `-Recurse`.
+
 > `gfs-prune` permanently deletes data outside the retention window, and `restore` may overwrite existing files at `-Target`; both prompt for confirmation unless `-Force` is passed, and both support `-WhatIf`.
 
 ## Fluent PowerShell API
@@ -295,6 +322,7 @@ $tamias.TestCredential().Backup(@('C:\Data', 'C:\Projects')).Verify().Result()
 - `Backup($sources, $exclude)` and `Restore($target, $snapshotId, $include, $exclude)` accept the same filters as the CLI; the last arguments are optional.
 - Every step fails fast: a failed, cancelled or invalid step throws, and the rest of the chain does not run.
 - Destructive steps (`Restore`, `GfsPrune`, `RotateCredential`, `RemoveCredential`, and `SaveCredential` over an existing file) ask for confirmation like the CLI. Call `WithForce()` to skip it - required for unattended use.
+- `Snapshots()` and `Ls($snapshotId, $path, $recurse)` store the listed objects; an empty result is not an error.
 - `Result()` returns the output of the last step.
 
 ## Developer Environment & Building

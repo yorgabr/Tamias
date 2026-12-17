@@ -9,8 +9,8 @@ function Register-TamiasArgumentCompleter {
     $scriptBlock = {
         param($commandName, $parameterName, $wordToComplete, $commandAst, $fakeBoundParameters)
 
-        $subCommands = @('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove')
-        $switches = @('-Repository', '-Password', '-NewPassword', '-PasswordFile', '-Source', '-Exclude', '-Include', '-Target', '-SnapshotId', '-KeepDaily', '-KeepWeekly', '-KeepMonthly', '-KeepYearly', '-Version', '-Help', '-Force', '-TimeoutSeconds')
+        $subCommands = @('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'ls', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove')
+        $switches = @('-Repository', '-Password', '-NewPassword', '-PasswordFile', '-Source', '-Exclude', '-Include', '-Path', '-Recurse', '-Target', '-SnapshotId', '-KeepDaily', '-KeepWeekly', '-KeepMonthly', '-KeepYearly', '-Version', '-Help', '-Force', '-TimeoutSeconds')
 
         $elements = $commandAst.CommandElements
         if ($elements.Count -eq 2 -and $wordToComplete -ne '') {

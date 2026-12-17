@@ -223,7 +223,10 @@ function New-TamiasFluentObject {
         param(
             [Parameter(Mandatory = $true)][string]$Target,
             [Parameter(Mandatory = $false)][string]$SnapshotId = 'latest',
-            [Parameter(Mandatory = $false)][string[]]$Include,
+            # Sentinel default: a script method cannot tell an omitted argument from an explicit
+            # $null, and an empty selection (e.g. $wanted.Path matching nothing) must reach
+            # Invoke-Tamias - which refuses it - instead of silently restoring the whole snapshot
+            [Parameter(Mandatory = $false)][string[]]$Include = '::tamias-not-specified::',
             [Parameter(Mandatory = $false)][string[]]$Exclude
         )
 
@@ -233,7 +236,7 @@ function New-TamiasFluentObject {
             Target     = $Target
             SnapshotId = $SnapshotId
         }
-        if ($Include) { $invokeParams['Include'] = $Include }
+        if (@($Include) -notcontains '::tamias-not-specified::') { $invokeParams['Include'] = $Include }
         if ($Exclude) { $invokeParams['Exclude'] = $Exclude }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
@@ -271,14 +274,38 @@ function New-TamiasFluentObject {
 
     $client | Add-Member -MemberType ScriptMethod -Name 'Snapshots' -Value {
         $invokeParams = @{
-            Action     = 'snapshots'
-            Repository = $this.State.Repository
+            Action      = 'snapshots'
+            Repository  = $this.State.Repository
+            # Listing actions return objects, and an empty repository legitimately returns none,
+            # so failure is detected through the error stream rather than Assert-TamiasFluentResult
+            ErrorAction = 'Stop'
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
-        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Snapshots'
+        $this.State.LastResult = @(Invoke-Tamias @invokeParams)
+        return $this
+    }
+
+    $client | Add-Member -MemberType ScriptMethod -Name 'Ls' -Value {
+        param(
+            [Parameter(Mandatory = $false)][string]$SnapshotId = 'latest',
+            [Parameter(Mandatory = $false)][string]$Path,
+            [Parameter(Mandatory = $false)][bool]$Recurse = $false
+        )
+
+        $invokeParams = @{
+            Action      = 'ls'
+            Repository  = $this.State.Repository
+            SnapshotId  = $SnapshotId
+            ErrorAction = 'Stop'
+        }
+        if ($Path) { $invokeParams['Path'] = $Path }
+        if ($Recurse) { $invokeParams['Recurse'] = $true }
+        if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
+        if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+
+        $this.State.LastResult = @(Invoke-Tamias @invokeParams)
         return $this
     }
 

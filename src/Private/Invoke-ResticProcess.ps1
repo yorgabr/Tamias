@@ -19,6 +19,10 @@
     .PARAMETER SuppressAutoUnlock
     Internal recursion guard: prevents an unlock retry from itself triggering another unlock attempt.
 
+    .PARAMETER CaptureOnly
+    Captures stdout without echoing it to the console, for machine-readable output (e.g.
+    'snapshots --json') that the caller turns into objects. stderr is still shown.
+
     .PARAMETER OutputLineHandler
     Script block invoked with each stdout line as soon as restic writes it (e.g. to render
     --json progress). When given, stdout is not echoed again at the end; StdOut in the result
@@ -44,7 +48,10 @@ function Invoke-ResticProcess {
         [switch]$SuppressAutoUnlock,
 
         [Parameter(Mandatory = $false)]
-        [scriptblock]$OutputLineHandler
+        [scriptblock]$OutputLineHandler,
+
+        [Parameter(Mandatory = $false)]
+        [switch]$CaptureOnly
     )
 
     $binaryPath = Get-ResticBinary
@@ -163,7 +170,7 @@ function Invoke-ResticProcess {
     # Surface restic's output to the console after completion (stdout as host text unless a
     # handler already presented it live, stderr as warnings), keeping the captured strings
     # intact for callers that parse them
-    if (-not $OutputLineHandler) {
+    if (-not $OutputLineHandler -and -not $CaptureOnly) {
         foreach ($line in ($stdOutText -split '\r?\n')) {
             if ($line) { Write-Host $line }
         }

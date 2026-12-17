@@ -290,6 +290,83 @@ Describe 'Tamias Module Core Test Suite' {
                 Should -Throw -ExpectedMessage '*Exclude is only supported for the backup and restore actions*'
         }
 
+        It 'Returns snapshots as Tamias.Snapshot objects' {
+            $script:SnapshotsJson = '[{"time":"2024-03-05T10:20:30.123456789-03:00","tree":"t1","paths":["C:\\Projects"],"hostname":"WS01","username":"WS01\\mvale","id":"aaaaaaaa11111111aaaaaaaa11111111aaaaaaaa11111111aaaaaaaa11111111","short_id":"aaaaaaaa"},{"time":"2024-03-06T10:20:30Z","tree":"t2","paths":["C:\\Projects","C:\\Data"],"hostname":"WS01","username":"WS01\\mvale","tags":["daily"],"id":"bbbbbbbb22222222bbbbbbbb22222222bbbbbbbb22222222bbbbbbbb22222222","short_id":"bbbbbbbb"}]'
+            Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+                [PSCustomObject]@{ ExitCode = 0; StdOut = $script:SnapshotsJson; StdErr = '' }
+            }
+
+            $snapshots = @(Invoke-Tamias -Action 'snapshots' -Repository 'C:\TestRepo' -Password $script:TestPassword)
+
+            $snapshots.Count | Should -Be 2
+            $snapshots[0].PSObject.TypeNames | Should -Contain 'Tamias.Snapshot'
+            $snapshots[0].Id | Should -Be 'aaaaaaaa'
+            $snapshots[0].Time | Should -BeOfType [datetime]
+            # 9 fractional digits from restic, truncated to the 7 .NET supports
+            $snapshots[0].Time.ToUniversalTime().ToString('o') | Should -Be '2024-03-05T13:20:30.1234567Z'
+            $snapshots[1].Paths | Should -Contain 'C:\Data'
+            $snapshots[1].Tags | Should -Contain 'daily'
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+                $Arguments[0] -eq 'snapshots' -and $Arguments -contains '--json' -and $CaptureOnly
+            }
+        }
+
+        It 'Returns no objects for a repository without snapshots' {
+            Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+                [PSCustomObject]@{ ExitCode = 0; StdOut = '[]'; StdErr = '' }
+            }
+            @(Invoke-Tamias -Action 'snapshots' -Repository 'C:\TestRepo' -Password $script:TestPassword).Count | Should -Be 0
+        }
+
+        It 'Lists snapshot entries as Tamias.SnapshotEntry objects with Windows paths' {
+            # restic 0.16 marks lines with struct_type; newer versions use message_type
+            $script:LsOutput = @(
+                '{"time":"2024-03-05T10:20:30Z","tree":"t","paths":["C:\\Projects"],"hostname":"WS01","id":"aaa","short_id":"aaa","struct_type":"snapshot"}'
+                '{"name":"Projects","type":"dir","path":"/C/Projects","mtime":"2024-03-01T08:00:00.5-03:00","struct_type":"node"}'
+                '{"name":"report.docx","type":"file","path":"/C/Projects/report.docx","size":2048,"mtime":"2024-03-02T09:30:00.123456789-03:00","struct_type":"node"}'
+                '{"message_type":"node","name":"notes.txt","type":"file","path":"/C/Projects/notes.txt","size":10,"mtime":"2024-03-02T09:30:00Z"}'
+            ) -join "`n"
+            Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+                [PSCustomObject]@{ ExitCode = 0; StdOut = $script:LsOutput; StdErr = '' }
+            }
+
+            $entries = @(Invoke-Tamias -Action 'ls' -Repository 'C:\TestRepo' -Password $script:TestPassword)
+
+            $entries.Count | Should -Be 3
+            $entries[0].PSObject.TypeNames | Should -Contain 'Tamias.SnapshotEntry'
+            $entries[0].Type | Should -Be 'dir'
+            $entries[0].Path | Should -Be 'C:\Projects'
+            $entries[0].Size | Should -BeNullOrEmpty
+            $entries[1].Path | Should -Be 'C:\Projects\report.docx'
+            $entries[1].SnapshotPath | Should -Be '/C/Projects/report.docx'
+            $entries[1].Size | Should -Be 2048
+            $entries[1].ModifiedTime | Should -BeOfType [datetime]
+            $entries[2].Path | Should -Be 'C:\Projects\notes.txt'
+        }
+
+        It 'Passes ls -Path in snapshot form and -Recurse as --recursive' {
+            Invoke-Tamias -Action 'ls' -Repository 'C:\TestRepo' -Password $script:TestPassword -SnapshotId 'abc1234' -Path 'C:\Users\Public' -Recurse
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+                $Arguments[0] -eq 'ls' -and $Arguments[1] -eq 'abc1234' -and $Arguments[2] -eq '/C/Users/Public' -and
+                $Arguments -contains '--json' -and $Arguments -contains '--recursive' -and $CaptureOnly
+            }
+        }
+
+        It 'Refuses an empty -Include instead of restoring the whole snapshot' {
+            # e.g. -Include $wanted.Path where the Where-Object filter matched nothing
+            $nothingSelected = @()
+            { Invoke-Tamias -Action 'restore' -Repository 'C:\TestRepo' -Password $script:TestPassword -Target 'C:\RestoreFolder' -Include $nothingSelected -Force } |
+                Should -Throw -ExpectedMessage '*Include was given but is empty*'
+            { Invoke-Tamias -Action 'restore' -Repository 'C:\TestRepo' -Password $script:TestPassword -Target 'C:\RestoreFolder' -Include $null -Force } |
+                Should -Throw -ExpectedMessage '*Include was given but is empty*'
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly
+        }
+
+        It 'Rejects -Path and -Recurse outside ls' {
+            { Invoke-Tamias -Action 'backup' -Repository 'C:\TestRepo' -Password $script:TestPassword -Source 'C:\Data' -Path 'C:\Data' } |
+                Should -Throw -ExpectedMessage '*Path and -Recurse are only supported for the ls action*'
+        }
+
         It 'Never passes the password as a bare CLI argument (regression: credentials must travel via environment only)' {
             $secret = New-TestSecureString -PlainText 'SuperSecretValue'
             Invoke-Tamias -Action 'init' -Repository 'C:\TestRepo' -Password $secret
@@ -550,5 +627,46 @@ Describe 'ConvertTo-ResticSnapshotPattern' {
             param($Pattern)
             ConvertTo-ResticSnapshotPattern -Pattern $Pattern
         } | Should -BeExactly $Expected
+    }
+}
+
+Describe 'ConvertFrom-ResticSnapshotPath' {
+    It 'Converts <SnapshotPath> to <Expected>' -TestCases @(
+        @{ SnapshotPath = '/C/Users/Public/report.docx'; Expected = 'C:\Users\Public\report.docx' }
+        @{ SnapshotPath = '/c/Users'; Expected = 'C:\Users' }
+        @{ SnapshotPath = '/D'; Expected = 'D:\' }
+        @{ SnapshotPath = '/home/user/file'; Expected = '/home/user/file' }
+        @{ SnapshotPath = '/'; Expected = '/' }
+    ) {
+        param($SnapshotPath, $Expected)
+        InModuleScope -ModuleName 'Tamias' -Parameters @{ SnapshotPath = $SnapshotPath } {
+            param($SnapshotPath)
+            ConvertFrom-ResticSnapshotPath -Path $SnapshotPath
+        } | Should -BeExactly $Expected
+    }
+
+    It 'Round-trips with ConvertTo-ResticSnapshotPattern, so an ls Path works as restore -Include' {
+        InModuleScope -ModuleName 'Tamias' {
+            ConvertTo-ResticSnapshotPattern -Pattern (ConvertFrom-ResticSnapshotPath -Path '/C/Projects/a b/report.docx')
+        } | Should -BeExactly '/C/Projects/a b/report.docx'
+    }
+}
+
+Describe 'ConvertFrom-ResticTimestamp' {
+    It 'Parses nanosecond timestamps by truncating to .NET precision' {
+        InModuleScope -ModuleName 'Tamias' {
+            (ConvertFrom-ResticTimestamp -Value '2024-03-05T10:20:30.123456789-03:00').ToUniversalTime().ToString('o')
+        } | Should -Be '2024-03-05T13:20:30.1234567Z'
+    }
+
+    It 'Returns $null for <Value>' -TestCases @(
+        @{ Value = '' }
+        @{ Value = 'not a date' }
+    ) {
+        param($Value)
+        InModuleScope -ModuleName 'Tamias' -Parameters @{ Value = $Value } {
+            param($Value)
+            ConvertFrom-ResticTimestamp -Value $Value
+        } | Should -BeNullOrEmpty
     }
 }

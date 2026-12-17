@@ -1,0 +1,199 @@
+<#
+    .SYNOPSIS
+    Converts a path from restic's snapshot form back to a Windows path.
+
+    .DESCRIPTION
+    Inverse of ConvertTo-ResticSnapshotPattern: '/C/Users/Public/report.docx' becomes
+    'C:\Users\Public\report.docx' and '/C' becomes 'C:\'. A path whose first component is not
+    a single drive letter (e.g. '/home/user' from a Linux machine) is returned unchanged, and
+    ConvertTo-ResticSnapshotPattern passes such paths through, so values round-trip either way.
+
+    .PARAMETER Path
+    A path as stored inside a restic snapshot.
+
+    .OUTPUTS
+    [System.String] The Windows form of the path, or the input unchanged.
+#>
+function ConvertFrom-ResticSnapshotPath {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Path
+    )
+
+    if ($Path -match '^/(?<drive>[A-Za-z])(?:/(?<rest>.*))?$') {
+        $rest = [string]$Matches['rest']
+        return ('{0}:\{1}' -f $Matches['drive'].ToUpperInvariant(), ($rest -replace '/', '\'))
+    }
+    return $Path
+}
+
+<#
+    .SYNOPSIS
+    Parses a restic timestamp into a local DateTime.
+
+    .DESCRIPTION
+    restic writes RFC 3339 timestamps with nanosecond precision (9 fractional digits), which
+    .NET cannot parse (it accepts at most 7), so the fraction is truncated to 7 digits first.
+
+    .PARAMETER Value
+    The timestamp text, e.g. '2024-03-05T10:20:30.123456789-03:00'.
+
+    .OUTPUTS
+    [System.DateTime] Local time, or $null when the value is empty or unparseable.
+#>
+function ConvertFrom-ResticTimestamp {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [AllowEmptyString()]
+        [string]$Value
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Value)) {
+        return $null
+    }
+
+    $trimmed = $Value -replace '(\.\d{7})\d+', '$1'
+    $parsed = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParse($trimmed, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)) {
+        return $parsed.LocalDateTime
+    }
+    return $null
+}
+
+<#
+    .SYNOPSIS
+    Attaches a default display property set so objects show as a compact table.
+
+    .PARAMETER InputObject
+    The object to decorate.
+
+    .PARAMETER PropertyName
+    Properties shown by default; all others remain available (e.g. via Select-Object *).
+#>
+function Set-TamiasDefaultDisplay {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [psobject]$InputObject,
+
+        [Parameter(Mandatory = $true)]
+        [string[]]$PropertyName
+    )
+
+    $displaySet = New-Object System.Management.Automation.PSPropertySet('DefaultDisplayPropertySet', [string[]]$PropertyName)
+    $standardMembers = [System.Management.Automation.PSMemberInfo[]]@($displaySet)
+    $InputObject | Add-Member -MemberType MemberSet -Name PSStandardMembers -Value $standardMembers -Force
+}
+
+<#
+    .SYNOPSIS
+    Converts 'restic snapshots --json' output into Tamias.Snapshot objects.
+
+    .PARAMETER Json
+    The complete stdout of 'restic snapshots --json' (a single JSON array).
+
+    .OUTPUTS
+    [PSCustomObject] Tamias.Snapshot objects, oldest first (restic's order).
+#>
+function ConvertFrom-ResticSnapshotsJson {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [AllowEmptyString()]
+        [string]$Json
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Json)) {
+        return
+    }
+
+    # Assign first, then iterate: Windows PowerShell 5.1's ConvertFrom-Json emits a JSON array as
+    # ONE pipeline object, so @($Json | ConvertFrom-Json) would wrap the whole array as a single
+    # element. Assignment yields the array itself in both 5.1 and 7.
+    $snapshots = $Json | ConvertFrom-Json
+    foreach ($snapshot in $snapshots) {
+        $item = [PSCustomObject]@{
+            PSTypeName = 'Tamias.Snapshot'
+            Id         = [string]$snapshot.short_id
+            Time       = ConvertFrom-ResticTimestamp -Value ([string]$snapshot.time)
+            Hostname   = [string]$snapshot.hostname
+            Username   = [string]$snapshot.username
+            Paths      = [string[]]@($snapshot.paths)
+            Tags       = [string[]]@($snapshot.tags | Where-Object { $_ })
+            FullId     = [string]$snapshot.id
+        }
+        Set-TamiasDefaultDisplay -InputObject $item -PropertyName @('Id', 'Time', 'Hostname', 'Paths')
+        $item
+    }
+}
+
+<#
+    .SYNOPSIS
+    Converts 'restic ls --json' output into Tamias.SnapshotEntry objects.
+
+    .DESCRIPTION
+    restic writes one JSON object per line: a snapshot header and one line per file or folder.
+    restic 0.16 tells them apart with 'struct_type'; newer versions also use 'message_type',
+    so both are accepted. Lines are parsed in batches - one ConvertFrom-Json call per line is
+    very slow in Windows PowerShell 5.1 for listings with hundreds of thousands of entries.
+
+    .PARAMETER Text
+    The complete stdout of 'restic ls --json'.
+
+    .PARAMETER BatchSize
+    Number of lines parsed per ConvertFrom-Json call.
+
+    .OUTPUTS
+    [PSCustomObject] Tamias.SnapshotEntry objects whose Path is in Windows form.
+#>
+function ConvertFrom-ResticLsJson {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [AllowEmptyString()]
+        [string]$Text,
+
+        [Parameter(Mandatory = $false)]
+        [ValidateRange(1, 100000)]
+        [int]$BatchSize = 1000
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Text)) {
+        return
+    }
+
+    $lines = @($Text -split '\r?\n' | Where-Object { $_.TrimStart().StartsWith('{') })
+    for ($offset = 0; $offset -lt $lines.Count; $offset += $BatchSize) {
+        $last = [Math]::Min($offset + $BatchSize, $lines.Count) - 1
+        $batchJson = '[' + ($lines[$offset..$last] -join ',') + ']'
+
+        # Assign before iterating (see ConvertFrom-ResticSnapshotsJson for the 5.1 array quirk)
+        $records = $batchJson | ConvertFrom-Json
+        foreach ($record in $records) {
+            $kind = if ($record.PSObject.Properties['struct_type']) { $record.struct_type } else { $record.message_type }
+            if ($kind -ne 'node') {
+                continue
+            }
+
+            # Folders carry no size
+            $size = $null
+            if ($record.PSObject.Properties['size']) {
+                $size = [int64]$record.size
+            }
+
+            $item = [PSCustomObject]@{
+                PSTypeName   = 'Tamias.SnapshotEntry'
+                Path         = ConvertFrom-ResticSnapshotPath -Path ([string]$record.path)
+                Name         = [string]$record.name
+                Type         = [string]$record.type
+                Size         = $size
+                ModifiedTime = ConvertFrom-ResticTimestamp -Value ([string]$record.mtime)
+                SnapshotPath = [string]$record.path
+            }
+            Set-TamiasDefaultDisplay -InputObject $item -PropertyName @('Type', 'Size', 'ModifiedTime', 'Path')
+            $item
+        }
+    }
+}
