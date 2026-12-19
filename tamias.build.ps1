@@ -2,6 +2,15 @@
     .SYNOPSIS
     Invoke-Build orchestration file handling linting, testing, module packaging, and artifacts build.
 #>
+param(
+    # Release: overrides the bump type detected from the commits
+    [ValidateSet('', 'Major', 'Minor', 'Patch')]
+    [string]$BumpType = '',
+
+    # Release: local clone of the Scoop bucket (default: $env:TAMIAS_SCOOP_BUCKET, then a
+    # 'scoop-bucket' folder next to this clone)
+    [string]$ScoopBucketPath = ''
+)
 
 task Default Test
 
@@ -143,4 +152,12 @@ task Uninstall {
     if ($jobs.Count -gt 0 -and $remaining.Count -eq 0) {
         Write-Warning ("[Build] {0} scheduled Tamias job(s) will now fail, since no Tamias is left to import: {1}. Remove them with 'tamias unschedule -JobName <name>' before uninstalling, or install Tamias again." -f $jobs.Count, (($jobs | ForEach-Object { $_.TaskName }) -join ', '))
     }
+}
+
+# Tests locally first, so a broken commit is never tagged and pushed; then the whole release.
+# Resumable: after a failure, fix the cause and run it again (see tools/Publish-TamiasRelease.ps1).
+task Release Test, {
+    $releaseParams = @{ RepositoryRoot = $BuildRoot; BumpType = $BumpType }
+    if ($ScoopBucketPath) { $releaseParams['ScoopBucketPath'] = $ScoopBucketPath }
+    & (Join-Path -Path $BuildRoot -ChildPath 'tools/Publish-TamiasRelease.ps1') @releaseParams
 }

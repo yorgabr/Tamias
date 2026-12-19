@@ -423,7 +423,7 @@ Set-Location Tamias
 Invoke-Build -File .\tamias.build.ps1
 ```
 
-The default task runs PSScriptAnalyzer over `src/` and `tools/`, then the Pester unit (`tests/Unit`) and integration (`tests/Integration`) suites; results are written to `output/TestResults.xml` in NUnit XML format. `Invoke-Build Stage` packages the module into `output/Tamias`, `Invoke-Build Install` installs it for the current user, and `Invoke-Build Uninstall` removes that installation. See [CONTRIBUTING.md](CONTRIBUTING.md) for coding standards, test guidelines and the release process.
+The default task runs PSScriptAnalyzer over `src/` and `tools/`, then the Pester unit (`tests/Unit`) and integration (`tests/Integration`) suites; results are written to `output/TestResults.xml` in NUnit XML format. `Invoke-Build Stage` packages the module into `output/Tamias`, `Invoke-Build Install` installs it for the current user, and `Invoke-Build Uninstall` removes that installation. Maintainers release with `Invoke-Build Release`, which runs everything from the version bump to the Scoop bucket update. See [CONTRIBUTING.md](CONTRIBUTING.md) for coding standards, test guidelines and the release process.
 
 ## License & Author
 

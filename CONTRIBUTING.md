@@ -74,31 +74,37 @@ Invoke-Build -Task Test -File .\tamias.build.ps1
 
 The version lives in one place, `ModuleVersion` in `src/Tamias.psd1`; `Get-TamiasVersion` reads it at runtime. Changelogs are generated from commit history, so the repository keeps no `CHANGELOG.md`.
 
+### One command
+
+```powershell
+Invoke-Build Release                       # bump type from the commits
+Invoke-Build Release -BumpType Major       # or forced
+```
+
+It needs `git`, `gh` (signed in: `gh auth login`) and Scoop on `PATH`, and a clone of [yorgabr/scoop-bucket](https://github.com/yorgabr/scoop-bucket) - by default in a `scoop-bucket` folder next to this clone, or wherever `$env:TAMIAS_SCOOP_BUCKET` or `-ScoopBucketPath` points. It then runs every step and stops at the first one that leaves the happy path:
+
+1. runs the analysis and all tests locally;
+2. checks that this clone is clean, on the default branch and not behind `origin`, and that the bucket clone is clean (fast-forwarding it if its Excavator workflow committed meanwhile);
+3. bumps the version with `tools/Update-TamiasVersion.ps1 -UpdateManifest` (commit `chore(release): vX.Y.Z` and annotated tag);
+4. pushes the branch and the tag in one atomic push, which starts `.github/workflows/release.yml`;
+5. waits for that workflow - it refuses a tag that does not match `ModuleVersion`, runs the full build and creates the GitHub release with `Tamias-X.Y.Z.zip` and its `.sha256` - and fails if it fails;
+6. checks both release assets and reads the published hash;
+7. runs Scoop's `checkver -Update` on the bucket, verifies version, URL and hash against the release, then commits `tamias: Update to version X.Y.Z` and pushes it;
+8. if Tamias is installed through Scoop on this machine, runs `scoop update tamias` and checks the installed version.
+
+It is **resumable**: each step first checks whether it is already done, and a `HEAD` that already is a tagged `chore(release): vX.Y.Z` commit is released as that version instead of being bumped again. After a failure, fix the cause and run `Invoke-Build Release` again. If the workflow fails because of the code, prefer a new patch release over moving the published tag.
+
+### The pieces, for doing it by hand
+
 `tools/Update-TamiasVersion.ps1` derives the next version from the commits since the last tag: a breaking change bumps Major, `feat:` bumps Minor, `fix:` bumps Patch, and anything else needs an explicit `-BumpType`.
 
 ```powershell
-# Preview: shows the detected bump and the tag that would be created
-.\tools\Update-TamiasVersion.ps1 -WhatIf
-
-# Release: set ModuleVersion, commit "chore(release): vX.Y.Z" and tag HEAD
-.\tools\Update-TamiasVersion.ps1 -UpdateManifest
-
-# Tag only (no file changes), optionally an earlier commit
-.\tools\Update-TamiasVersion.ps1 -Commit abc1234
-
-# Override the detected bump type
-.\tools\Update-TamiasVersion.ps1 -BumpType Major -UpdateManifest
+.\tools\Update-TamiasVersion.ps1 -WhatIf            # preview the bump and the tag
+.\tools\Update-TamiasVersion.ps1 -UpdateManifest    # set ModuleVersion, commit, tag HEAD
+.\tools\Update-TamiasVersion.ps1 -Commit abc1234    # tag only, optionally an earlier commit
 ```
 
-`-UpdateManifest` requires a clean working tree (or `-AllowDirty`) and only works on `HEAD`, since the tool never rewrites existing commits. It never overwrites an existing tag and never pushes. Push the tag yourself: `git push origin vX.Y.Z`.
-
-Pushing the tag starts `.github/workflows/release.yml`, which:
-
-1. refuses a tag that does not match `ModuleVersion` (`v` + the version);
-2. runs `Invoke-Build Package` - analysis, all tests, staging, then `output/Tamias-X.Y.Z.zip` (module files at the root) and `output/Tamias-X.Y.Z.zip.sha256`;
-3. creates the GitHub release with both files and notes generated from the commits.
-
-The Scoop bucket ([yorgabr/scoop-bucket](https://github.com/yorgabr/scoop-bucket)) picks the release up on its own: its Excavator workflow runs `checkver`, which reads the newest release, rewrites `bucket/tamias.json` with the new URL and the hash from the `.sha256` file, and commits it. To update it by hand instead, run Scoop's `bin\checkver.ps1 -App tamias -Dir <bucket>\bucket -Update` from `scoop prefix scoop`.
+`-UpdateManifest` requires a clean working tree (or `-AllowDirty`) and only works on `HEAD`; the tool never rewrites commits, never overwrites a tag and never pushes. `Invoke-Build Package` builds the release zip and `.sha256` locally into `output/`. The bucket's Excavator workflow also picks new releases up on its own schedule, as a fallback.
 
 ---
 
