@@ -901,6 +901,178 @@ Describe 'Register-TamiasScheduledJob' {
     }
 }
 
+Describe 'Get-TamiasJobDefinition' {
+    BeforeEach {
+        $script:JobDir = Join-Path -Path $TestDrive -ChildPath ("jobs-{0}" -f [Guid]::NewGuid().ToString('N'))
+    }
+
+    It 'Reads back exactly what the job script was generated with' {
+        $repo = 'D:\Repo of O''Brien $env:USERNAME'
+        $definition = InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $script:JobDir; Repo = $repo } {
+            param($Dir, $Repo)
+            $null = New-TamiasJobScript -JobName 'Nightly' -Repository $Repo -Source @('C:\Data', 'C:\It''s') -Exclude @('*.tmp') -PasswordFile 'C:\Cred\repo.cred.xml' -PruneAfterBackup -KeepDaily 3 -KeepWeekly 2 -KeepMonthly 6 -KeepYearly 5 -TimeoutSeconds 7200 -JobDirectory $Dir
+            Get-TamiasJobDefinition -JobName 'Nightly' -JobDirectory $Dir
+        }
+
+        $definition.PSObject.TypeNames | Should -Contain 'Tamias.JobDefinition'
+        $definition.Repository | Should -BeExactly $repo
+        $definition.PasswordFile | Should -Be 'C:\Cred\repo.cred.xml'
+        (@($definition.Source) -join '|') | Should -Be "C:\Data|C:\It's"
+        (@($definition.Exclude) -join '|') | Should -Be '*.tmp'
+        $definition.TimeoutSeconds | Should -Be 7200
+        $definition.Prune | Should -BeTrue
+        $definition.KeepDaily | Should -Be 3
+        $definition.KeepYearly | Should -Be 5
+    }
+
+    It 'Reports a job without prune, excludes or timeout as such' {
+        $definition = InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $script:JobDir } {
+            param($Dir)
+            $null = New-TamiasJobScript -JobName 'Plain' -Repository 'D:\Repo' -Source 'C:\Data' -PasswordFile 'C:\c.xml' -JobDirectory $Dir
+            Get-TamiasJobDefinition -JobName 'Plain' -JobDirectory $Dir
+        }
+
+        $definition.Prune | Should -BeFalse
+        # An empty list may come back as nothing at all
+        @($definition.Exclude | Where-Object { $_ }).Count | Should -Be 0
+        $definition.TimeoutSeconds | Should -Be 0
+        $definition.KeepDaily | Should -BeNullOrEmpty
+    }
+
+    It 'Fails clearly for a missing job' {
+        {
+            InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $script:JobDir } {
+                param($Dir)
+                Get-TamiasJobDefinition -JobName 'Missing' -JobDirectory $Dir
+            }
+        } | Should -Throw -ExpectedMessage "*'Missing' was not found*"
+    }
+
+    It 'Never runs code from an edited job script' -TestCases @(
+        @{ Body = 'Invoke-Tamias -Action backup -Repository (New-Item -Path $env:TEMP\pwned.txt) -Source C:\Data -PasswordFile C:\c.xml'; Message = '*non-literal*' }
+        @{ Body = 'Write-Host hello'; Message = '*does not contain a Tamias backup call*' }
+        @{ Body = 'Invoke-Tamias -Action backup -Repository ('; Message = '*cannot be parsed*' }
+    ) {
+        param($Body, $Message)
+        $null = New-Item -Path $script:JobDir -ItemType Directory -Force
+        [System.IO.File]::WriteAllText((Join-Path -Path $script:JobDir -ChildPath 'Edited.ps1'), $Body)
+
+        {
+            InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $script:JobDir } {
+                param($Dir)
+                Get-TamiasJobDefinition -JobName 'Edited' -JobDirectory $Dir
+            }
+        } | Should -Throw -ExpectedMessage $Message
+        Test-Path -LiteralPath (Join-Path -Path $env:TEMP -ChildPath 'pwned.txt') | Should -BeFalse
+    }
+}
+
+Describe 'Select-TamiasJobSnapshot' {
+    It 'Keeps only snapshots of the same sources taken on this computer, newest first' {
+        $here = [System.Net.Dns]::GetHostName()
+        $snapshots = @(
+            [PSCustomObject]@{ Id = 'old'; Time = [datetime]'2026-12-01'; Hostname = $here; Paths = @('C:\Data', 'C:\Projects') }
+            [PSCustomObject]@{ Id = 'new'; Time = [datetime]'2026-12-10'; Hostname = $here.ToLowerInvariant(); Paths = @('c:\projects\', 'C:\DATA') }
+            [PSCustomObject]@{ Id = 'otherhost'; Time = [datetime]'2026-12-11'; Hostname = 'SOMEWHERE-ELSE'; Paths = @('C:\Data', 'C:\Projects') }
+            [PSCustomObject]@{ Id = 'otherjob'; Time = [datetime]'2026-12-12'; Hostname = $here; Paths = @('C:\Data') }
+        )
+        $definition = [PSCustomObject]@{ Source = @('C:\Projects', 'C:\Data') }
+
+        $selected = InModuleScope -ModuleName 'Tamias' -Parameters @{ Snaps = $snapshots; Def = $definition } {
+            param($Snaps, $Def)
+            @(Select-TamiasJobSnapshot -Snapshot $Snaps -Definition $Def)
+        }
+
+        (@($selected | ForEach-Object { $_.Id }) -join ',') | Should -Be 'new,old'
+    }
+}
+
+Describe 'Repository actions with -JobName' {
+    BeforeEach {
+        $script:Here = [System.Net.Dns]::GetHostName()
+        $script:JobSnapshotsJson = (@(
+                '{"time":"2026-12-01T21:00:00Z","paths":["C:\\Data"],"hostname":"' + $script:Here + '","id":"' + ('1' * 64) + '","short_id":"11111111"}'
+                '{"time":"2026-12-10T21:00:00Z","paths":["C:\\Data"],"hostname":"' + $script:Here + '","id":"' + ('2' * 64) + '","short_id":"22222222"}'
+                '{"time":"2026-12-15T21:00:00Z","paths":["C:\\Data"],"hostname":"OTHER-PC","id":"' + ('3' * 64) + '","short_id":"33333333"}'
+                '{"time":"2026-12-16T21:00:00Z","paths":["C:\\Other"],"hostname":"' + $script:Here + '","id":"' + ('4' * 64) + '","short_id":"44444444"}'
+            ) -join ',')
+        $script:JobSnapshotsJson = '[' + $script:JobSnapshotsJson + ']'
+
+        Mock -ModuleName 'Tamias' -CommandName 'Get-TamiasJobDefinition' -MockWith {
+            [PSCustomObject]@{
+                PSTypeName = 'Tamias.JobDefinition'; Name = $JobName; Repository = 'D:\JobRepo'; PasswordFile = 'C:\Cred\job.cred.xml'
+                Source = [string[]]@('C:\Data'); Exclude = [string[]]@('*.tmp'); TimeoutSeconds = 3600
+                Prune = $true; KeepDaily = 3; KeepWeekly = 2; KeepMonthly = 6; KeepYearly = 5; ScriptPath = 'C:\jobs\x.ps1'
+            }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Read-TamiasCredentialFile' -MockWith { New-TestSecureString -PlainText 'JobPass' }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'snapshots' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = $script:JobSnapshotsJson; StdErr = '' }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -ne 'snapshots' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+    }
+
+    It 'Restores the newest snapshot of the job on this computer, from the job repository' {
+        $null = Invoke-Tamias -Action 'restore' -JobName 'Nightly' -Target 'D:\Restored' -Force 6>$null
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Read-TamiasCredentialFile' -Times 1 -Exactly -ParameterFilter { $Path -eq 'C:\Cred\job.cred.xml' }
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+            $Arguments[0] -eq 'restore' -and $Arguments[1] -eq ('2' * 64) -and
+            $Environment['RESTIC_REPOSITORY'] -eq 'D:\JobRepo' -and $Environment['RESTIC_PASSWORD'] -eq 'JobPass' -and $TimeoutSeconds -eq 3600
+        }
+    }
+
+    It 'Uses an explicit -SnapshotId as given, without listing snapshots' {
+        $null = Invoke-Tamias -Action 'ls' -JobName 'Nightly' -SnapshotId 'latest' 6>$null
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter { $Arguments[0] -eq 'ls' -and $Arguments[1] -eq 'latest' }
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly -ParameterFilter { $Arguments[0] -eq 'snapshots' }
+    }
+
+    It 'Fails clearly when the job has no snapshot on this computer yet' {
+        $script:JobSnapshotsJson = '[]'
+        { Invoke-Tamias -Action 'restore' -JobName 'Nightly' -Target 'D:\Restored' -Force 6>$null } |
+            Should -Throw -ExpectedMessage "*no snapshot of job 'Nightly'*"
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly -ParameterFilter { $Arguments[0] -eq 'restore' }
+    }
+
+    It 'Lists only the snapshots of the job' {
+        $snapshots = @(Invoke-Tamias -Action 'snapshots' -JobName 'Nightly')
+        (@($snapshots | ForEach-Object { $_.Id }) -join ',') | Should -Be '22222222,11111111'
+    }
+
+    It 'Runs the job backup now with its sources, excludes and timeout' {
+        $null = Invoke-Tamias -Action 'backup' -JobName 'Nightly' 6>$null
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+            $Arguments[0] -eq 'backup' -and $Arguments[1] -eq 'C:\Data' -and ($Arguments -join ' ') -match '--iexclude \*\.tmp' -and $TimeoutSeconds -eq 3600
+        }
+    }
+
+    It 'Prunes with the job retention unless told otherwise' {
+        $null = Invoke-Tamias -Action 'gfs-prune' -JobName 'Nightly' -KeepYearly 9 -Force 6>$null
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+            $line = $Arguments -join ' '
+            $line -match '--keep-daily 3 ' -and $line -match '--keep-weekly 2 ' -and $line -match '--keep-monthly 6 ' -and $line -match '--keep-yearly 9 '
+        }
+    }
+
+    It 'Refuses -Repository or -PasswordFile together with -JobName' -TestCases @(
+        @{ Splat = @{ Repository = 'D:\Other' } }
+        @{ Splat = @{ PasswordFile = 'C:\other.cred.xml' } }
+    ) {
+        param($Splat)
+        { Invoke-Tamias -Action 'verify' -JobName 'Nightly' @Splat } | Should -Throw -ExpectedMessage '*do not combine it*'
+    }
+
+    It 'Still rejects -JobName on actions that have no job meaning' {
+        { Invoke-Tamias -Action 'init' -JobName 'Nightly' -Repository 'D:\Repo' } | Should -Throw -ExpectedMessage '*only supported*'
+    }
+}
+
 Describe 'Scheduled job management' {
     BeforeEach {
         # Everything per-user (credential, job scripts, logs) lands in TestDrive
@@ -1026,7 +1198,6 @@ Describe 'Scheduled job management' {
         }
 
         It 'Rejects schedule-only parameters on other actions' -TestCases @(
-            @{ Splat = @{ JobName = 'Nightly' } }
             @{ Splat = @{ At = '21:00' } }
             @{ Splat = @{ PruneAfterBackup = $true } }
         ) {

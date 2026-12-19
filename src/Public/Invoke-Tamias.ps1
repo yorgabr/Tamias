@@ -94,8 +94,14 @@ function Get-TamiasVersion {
     Number of yearly snapshots to retain in GFS cycle.
 
     .PARAMETER JobName
-    Name of a scheduled backup job (schedule, unschedule); defaults to 'Backup'. Letters,
+    Name of a scheduled backup job; defaults to 'Backup' for schedule and unschedule. Letters,
     digits, '_', '-' and inner spaces. The Task Scheduler task is called 'Tamias - <JobName>'.
+    With backup, verify, restore, snapshots, ls and gfs-prune it reads the repository and
+    credential file from that job (so -Repository and -PasswordFile are refused), and:
+    backup uses the job's sources, excludes and timeout unless given; gfs-prune uses the job's
+    retention unless given; snapshots lists only the job's snapshots taken on this computer;
+    restore and ls without -SnapshotId use the newest of those, not restic's 'latest' of the
+    whole repository.
 
     .PARAMETER At
     Time of day the scheduled backup runs (schedule only), e.g. '21:00'.
@@ -142,6 +148,9 @@ function Get-TamiasVersion {
 
     .EXAMPLE
     tamias schedules
+
+    .EXAMPLE
+    tamias restore -JobName Nightly -Target "D:\Restored" -Include "C:\Users\Public\Documents\report.docx"
 #>
 function Invoke-Tamias {
     [CmdletBinding(DefaultParameterSetName = 'ActionSet', SupportsShouldProcess = $true, ConfirmImpact = 'High')]
@@ -240,8 +249,9 @@ function Invoke-Tamias {
     if ($Exclude -and $Action -notin @('backup', 'restore', 'schedule')) {
         throw "Parameter -Exclude is only supported for the backup, restore and schedule actions (got '$Action')."
     }
-    if ($PSBoundParameters.ContainsKey('JobName') -and $Action -notin @('schedule', 'unschedule')) {
-        throw "Parameter -JobName is only supported for the schedule and unschedule actions (got '$Action')."
+    $jobNameActions = @('schedule', 'unschedule', 'backup', 'verify', 'restore', 'snapshots', 'ls', 'gfs-prune')
+    if ($PSBoundParameters.ContainsKey('JobName') -and $Action -notin $jobNameActions) {
+        throw "Parameter -JobName is only supported for the $($jobNameActions -join ', ') actions (got '$Action')."
     }
     foreach ($scheduleParameter in @('At', 'DaysOfWeek', 'PruneAfterBackup')) {
         if ($PSBoundParameters.ContainsKey($scheduleParameter) -and $Action -ne 'schedule') {
@@ -430,6 +440,33 @@ function Invoke-Tamias {
         }
     }
 
+    # -JobName on a repository action: everything the job knows comes from its job script, so
+    # a restore during an incident needs nothing but the job's name
+    $jobDefinition = $null
+    if ($PSBoundParameters.ContainsKey('JobName') -and $Action -notin @('schedule', 'unschedule')) {
+        if ($PSBoundParameters.ContainsKey('Repository') -or $PSBoundParameters.ContainsKey('PasswordFile')) {
+            throw '-JobName takes the repository and credential file from the scheduled job; do not combine it with -Repository or -PasswordFile.'
+        }
+        $jobDefinition = Get-TamiasJobDefinition -JobName $JobName
+        $Repository = $jobDefinition.Repository
+        if (-not $Password) {
+            $PasswordFile = $jobDefinition.PasswordFile
+        }
+        if (-not $PSBoundParameters.ContainsKey('TimeoutSeconds')) {
+            $TimeoutSeconds = $jobDefinition.TimeoutSeconds
+        }
+        if ($Action -eq 'backup') {
+            if (-not $PSBoundParameters.ContainsKey('Source')) { $Source = $jobDefinition.Source }
+            if (-not $PSBoundParameters.ContainsKey('Exclude')) { $Exclude = $jobDefinition.Exclude }
+        }
+        if ($Action -eq 'gfs-prune' -and $jobDefinition.Prune) {
+            if (-not $PSBoundParameters.ContainsKey('KeepDaily')) { $KeepDaily = $jobDefinition.KeepDaily }
+            if (-not $PSBoundParameters.ContainsKey('KeepWeekly')) { $KeepWeekly = $jobDefinition.KeepWeekly }
+            if (-not $PSBoundParameters.ContainsKey('KeepMonthly')) { $KeepMonthly = $jobDefinition.KeepMonthly }
+            if (-not $PSBoundParameters.ContainsKey('KeepYearly')) { $KeepYearly = $jobDefinition.KeepYearly }
+        }
+    }
+
     if (-not $Repository) {
         throw 'Parameter -Repository is required for all actions.'
     }
@@ -571,6 +608,14 @@ function Invoke-Tamias {
         $envMap['RESTIC_PROGRESS_FPS'] = '2'
     }
 
+    # With -JobName, a restore or ls without -SnapshotId uses the newest snapshot of THAT job on
+    # THIS computer: restic's own 'latest' may belong to another job or computer sharing the
+    # repository. An explicit -SnapshotId (even 'latest') is used as given.
+    if ($jobDefinition -and $Action -in @('restore', 'ls') -and -not $PSBoundParameters.ContainsKey('SnapshotId')) {
+        if ($Action -eq 'restore' -and -not $Target) { throw 'Parameter -Target is required for restore operations.' }
+        $SnapshotId = Resolve-TamiasJobSnapshotId -Definition $jobDefinition -Environment $envMap -TimeoutSeconds $TimeoutSeconds
+    }
+
     $result = $null
 
     switch ($Action) {
@@ -692,7 +737,13 @@ function Invoke-Tamias {
     # Listing actions return objects, ready for Where-Object/Sort-Object and for feeding a
     # Tamias.SnapshotEntry's Path straight into 'restore -Include'
     switch ($Action) {
-        'snapshots' { return (ConvertFrom-ResticSnapshotsJson -Json $result.StdOut) }
+        'snapshots' {
+            $snapshotObjects = @(ConvertFrom-ResticSnapshotsJson -Json $result.StdOut)
+            if ($jobDefinition) {
+                return (Select-TamiasJobSnapshot -Snapshot $snapshotObjects -Definition $jobDefinition)
+            }
+            return $snapshotObjects
+        }
         'ls' { return (ConvertFrom-ResticLsJson -Text $result.StdOut) }
     }
 

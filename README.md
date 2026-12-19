@@ -332,6 +332,17 @@ tamias schedules                       # Tamias.ScheduledJob objects
 tamias unschedule -JobName "Projects"  # removes the task and its job script, keeps the logs
 ```
 
+Once a job exists, its name is all you need to work with its repository - handy when you have to restore something and no longer remember where the backups go:
+
+```powershell
+tamias snapshots -JobName "Nightly"            # only this job's snapshots, taken on this computer
+tamias ls -JobName "Nightly" -Path "C:\Users\Public\Documents"
+tamias restore -JobName "Nightly" -Target "D:\Restored" -Include "C:\Users\Public\Documents\report.docx"
+tamias backup -JobName "Nightly"               # run the job's backup now
+```
+
+With `-JobName`, the repository and credential file come from the job's script (so `-Repository` and `-PasswordFile` are refused), and so do the job's sources, excludes, timeout and retention, unless you pass them. `restore` and `ls` without `-SnapshotId` use the newest snapshot **of that job on this computer** - restic's own `latest` would be the newest snapshot of anything in the repository, which may belong to another job or computer sharing it. Pass `-SnapshotId latest` to get restic's meaning instead. The job script is only parsed, never run, to read these settings.
+
 `schedule` writes a small job script to `%LOCALAPPDATA%\Tamias\jobs\<JobName>.ps1` and registers the Task Scheduler task `Tamias - <JobName>` to run it with Windows PowerShell 5.1. Each run is recorded with `Start-Transcript` in `%LOCALAPPDATA%\Tamias\logs\<JobName>\` (the 30 most recent logs are kept), and the run's exit code shows up in `tamias schedules` as `LastTaskResult`: `0` success, `1` failure, `2` snapshot saved but incomplete because some files could not be read (typically files another program keeps open), `267011` not run yet. Jobs scheduled before this distinction existed report an incomplete snapshot as `1` until you run `schedule` for them again. Running `schedule` again with the same `-JobName` replaces the job, after confirmation.
 
 Before registering anything, `schedule` checks what would make the job fail at 21:00 instead of now, and refuses with a clear message when:
