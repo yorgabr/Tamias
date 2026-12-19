@@ -1,4 +1,4 @@
-<#
+﻿<#
     .SYNOPSIS
     Module manifest for Tamias backup orchestration engine.
 

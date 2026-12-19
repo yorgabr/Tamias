@@ -233,7 +233,10 @@ if ($UpdateManifest) {
         throw "Expected exactly one ModuleVersion '$manifestVersion' in '$psd1Path' but found $($psd1Matches.Count). Aborting without writing."
     }
     $updatedPsd1 = [regex]::Replace($psd1Content, $psd1Pattern, "`${1}$newVersion`$2")
-    [System.IO.File]::WriteAllText($psd1Path, $updatedPsd1, (New-Object System.Text.UTF8Encoding($false)))
+    # ReadAllText drops the UTF-8 BOM from the text it returns, so the encoding passed here
+    # decides whether the file keeps one. Windows PowerShell 5.1 reads a BOM-less .psd1 as ANSI,
+    # so the manifest is written WITH a BOM, like every PowerShell file in this repository.
+    [System.IO.File]::WriteAllText($psd1Path, $updatedPsd1, (New-Object System.Text.UTF8Encoding($true)))
 
     git -C $repoRoot add -- $psd1Path
     git -C $repoRoot commit -m "chore(release): $newTag"
