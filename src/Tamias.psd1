@@ -4,7 +4,7 @@
 #>
 @{
     RootModule           = 'Tamias.psm1'
-    ModuleVersion        = '2.0.0'
+    ModuleVersion        = '2.1.0'
     GUID                 = 'e2b3c4d5-6e7f-8a9b-0c1d-2e3f4a5b6c7d'
     Author               = 'Yorga Babuscan'
     CompanyName          = 'yorgabr'
