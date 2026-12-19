@@ -1237,6 +1237,64 @@ Describe 'restore-test action' {
     }
 }
 
+Describe 'Job failure notifications' {
+    It 'Builds toast XML with every value escaped and a click that opens the log' {
+        $xmlText = InModuleScope -ModuleName 'Tamias' {
+            New-TamiasToastXml -Title "Job 'A&B' <x>" -Message 'a "quoted" > b' -OpenFile 'C:\Users\Me\AppData\Local\Tamias\logs\My Job\20261218-210000.log'
+        }
+
+        $xml = [xml]$xmlText
+        $xml.toast.activationType | Should -Be 'protocol'
+        $xml.toast.launch | Should -Be 'file:///C:/Users/Me/AppData/Local/Tamias/logs/My%20Job/20261218-210000.log'
+        $texts = @($xml.toast.visual.binding.text)
+        $texts[0] | Should -BeExactly "Job 'A&B' <x>"
+        $texts[1] | Should -BeExactly 'a "quoted" > b'
+    }
+
+    It 'Leaves out the click target when there is no log' {
+        $xml = [xml](InModuleScope -ModuleName 'Tamias' { New-TamiasToastXml -Title 't' -Message 'm' })
+        $xml.toast.HasAttribute('launch') | Should -BeFalse
+    }
+
+    It 'Never throws when a notification cannot be shown' {
+        Mock -ModuleName 'Tamias' -CommandName 'New-TamiasToastXml' -MockWith { throw 'no desktop' }
+        $shown = InModuleScope -ModuleName 'Tamias' { Show-TamiasToast -Title 't' -Message 'm' 3>$null }
+        $shown | Should -BeFalse
+    }
+
+    It 'Words failed and incomplete runs differently and passes the log along' -TestCases @(
+        @{ Kind = 'Failed'; Expected = "*'Nightly' failed" }
+        @{ Kind = 'Incomplete'; Expected = "*'Nightly' is incomplete" }
+    ) {
+        param($Kind, $Expected)
+        Mock -ModuleName 'Tamias' -CommandName 'Show-TamiasToast' -MockWith { $true }
+
+        $null = InModuleScope -ModuleName 'Tamias' -Parameters @{ Kind = $Kind } {
+            param($Kind)
+            Show-TamiasJobNotification -Kind $Kind -JobName 'Nightly' -LogFile 'C:\logs\run.log'
+        }
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Show-TamiasToast' -Times 1 -Exactly -ParameterFilter {
+            $Title -like $Expected -and $OpenFile -eq 'C:\logs\run.log'
+        }
+    }
+
+    It 'Makes the job script notify on failure or incomplete runs, after the transcript ends' {
+        $jobDir = Join-Path -Path $TestDrive -ChildPath ("jobs-{0}" -f [Guid]::NewGuid().ToString('N'))
+        $scriptPath = InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $jobDir } {
+            param($Dir)
+            New-TamiasJobScript -JobName 'Nightly' -Repository 'D:\Repo' -Source 'C:\Data' -PasswordFile 'C:\c.xml' -JobDirectory $Dir
+        }
+
+        $content = [System.IO.File]::ReadAllText($scriptPath)
+        $parseErrors = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseInput($content, [ref]$null, [ref]$parseErrors)
+        $parseErrors | Should -BeNullOrEmpty
+        $content | Should -Match ([regex]::Escape("Show-TamiasJobNotification -Kind `$Kind -JobName `$JobName -LogFile `$LogFile } `$kind 'Nightly' `$logFile"))
+        $content.IndexOf('Show-TamiasJobNotification') | Should -BeGreaterThan $content.IndexOf('Stop-Transcript')
+    }
+}
+
 Describe 'Scheduled job management' {
     BeforeEach {
         # Everything per-user (credential, job scripts, logs) lands in TestDrive

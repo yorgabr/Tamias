@@ -72,8 +72,9 @@ function Get-TamiasLogDirectory {
     The script imports Tamias by name (so module upgrades apply automatically), runs the backup
     and optionally a GFS prune, records everything in a per-run transcript, keeps the 30 most
     recent logs, and exits with 1 on any failure - or 2 when the snapshot was saved but is
-    incomplete - so Task Scheduler's "Last Run Result" shows it. An incomplete backup still
-    runs the prune.
+    incomplete - so Task Scheduler's "Last Run Result" shows it. Both also show a Windows
+    notification that opens the run's log when clicked. An incomplete backup still runs the
+    prune.
 
     Every value is embedded as a single-quoted literal (ConvertTo-PowerShellLiteral), and the
     file is written as UTF-8 WITH a BOM: Windows PowerShell 5.1 reads BOM-less scripts as ANSI,
@@ -255,6 +256,17 @@ Get-ChildItem -LiteralPath $logDirectory -Filter '*.log' |
     Sort-Object -Property LastWriteTime -Descending |
     Select-Object -Skip 30 |
     Remove-Item -Force -ErrorAction SilentlyContinue
+
+# Tell the user right away instead of waiting for them to check 'tamias schedules'. Runs after
+# Stop-Transcript, so the log the toast opens is complete. Needs the module loaded, so a run
+# that could not even import Tamias is visible only through its exit code.
+if ($failed -or $incomplete) {
+    $tamiasModule = Get-Module -Name Tamias
+    if ($tamiasModule) {
+        $kind = if ($failed) { 'Failed' } else { 'Incomplete' }
+        $null = & $tamiasModule { param($Kind, $JobName, $LogFile) Show-TamiasJobNotification -Kind $Kind -JobName $JobName -LogFile $LogFile } $kind '__JOBNAME__' $logFile
+    }
+}
 
 # The exit code becomes the task's "Last Run Result" in Task Scheduler:
 # 1 = failed, 2 = snapshot saved but incomplete (some files could not be read)
