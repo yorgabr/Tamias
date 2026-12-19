@@ -35,10 +35,12 @@ function New-TamiasToastXml {
 
     $launch = ''
     if (-not [string]::IsNullOrWhiteSpace($OpenFile)) {
+        # System.Uri turns 'C:\My Logs\run.log' into 'file:///C:/My%20Logs/run.log'
         $uri = (New-Object System.Uri($OpenFile)).AbsoluteUri
         $launch = ' activationType="protocol" launch="{0}"' -f [System.Security.SecurityElement]::Escape($uri)
     }
 
+    # SecurityElement.Escape replaces & < > " ' with XML entities, so no value can close a tag
     return ('<toast{0}><visual><binding template="ToastGeneric"><text>{1}</text><text>{2}</text></binding></visual></toast>' -f `
             $launch, [System.Security.SecurityElement]::Escape($Title), [System.Security.SecurityElement]::Escape($Message))
 }
@@ -78,10 +80,14 @@ function Show-TamiasToast {
         [string]$OpenFile
     )
 
-    # Windows PowerShell's AppUserModelID: toasts need a registered one, and this one always is
+    # Windows only shows toasts for a registered application id (AppUserModelID). Windows
+    # PowerShell's own id is always registered, so no installation is needed; the GUID is the
+    # "System32 folder" known-folder id that this path is relative to.
     $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
     try {
         $toastXml = New-TamiasToastXml -Title $Title -Message $Message -OpenFile $OpenFile
+        # Mentioning a Windows Runtime type in this form makes PowerShell 5.1 load it; the types
+        # are not available until then
         $null = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
         $null = [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
         $document = New-Object Windows.Data.Xml.Dom.XmlDocument

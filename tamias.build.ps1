@@ -1,6 +1,21 @@
 ﻿<#
     .SYNOPSIS
     Invoke-Build orchestration file handling linting, testing, module packaging, and artifacts build.
+
+    .DESCRIPTION
+    Invoke-Build runs "tasks"; 'task Name A, B, { ... }' means: run tasks A and B first, then
+    this block. Each task runs at most once per build, so shared dependencies are not repeated.
+
+        Default   -> Test
+        Test      -> Analyze, then the Pester suites
+        Stage     -> Clean, Test, then copy src\ to output\Tamias
+        Package   -> Stage, then output\Tamias-<version>.zip and its .sha256
+        Install   -> Stage, then copy to the user's module folder
+        Uninstall    (removes what Install put there)
+        Release   -> Test, then tools\Publish-TamiasRelease.ps1
+
+    $BuildRoot is set by Invoke-Build to this file's folder. Inside tasks, Invoke-Build sets
+    $ErrorActionPreference to 'Stop', so any error fails the build.
 #>
 param(
     # Release: overrides the bump type detected from the commits
@@ -69,6 +84,8 @@ task Test Analyze, {
 
 task Stage Clean, Test, {
     Write-Host "[Build] Staging module package for deployment..." -ForegroundColor Yellow
+    # output\Tamias is exactly what gets installed and shipped; Clean ran first, so no file
+    # deleted from src\ can linger in it
     $outputDir = Join-Path -Path $BuildRoot -ChildPath 'output/Tamias'
     $null = New-Item -Path $outputDir -ItemType Directory -Force
     Copy-Item -Path (Join-Path -Path $BuildRoot -ChildPath 'src/*') -Destination $outputDir -Recurse -Force
@@ -92,6 +109,7 @@ task Package Stage, {
     Add-Type -AssemblyName 'System.IO.Compression.FileSystem'
     [System.IO.Compression.ZipFile]::CreateFromDirectory($stagedModulePath, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
 
+    # The usual 'sha256sum' format: '<hash>  <file name>' (two spaces)
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     [System.IO.File]::WriteAllText("$zipPath.sha256", "$hash  Tamias-$version.zip`n", (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "[Build] SHA256 $hash" -ForegroundColor Green
@@ -114,6 +132,7 @@ task Install Stage, {
     $userModulePath = Split-Path -Parent $installPath
     $stagedModulePath = Join-Path -Path $BuildRoot -ChildPath 'output/Tamias'
 
+    # Replace, never merge: a file removed from the module must not survive in the install
     if (Test-Path -Path $installPath) {
         Remove-Item -Path $installPath -Recurse -Force
     }

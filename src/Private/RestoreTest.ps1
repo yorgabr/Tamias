@@ -83,20 +83,27 @@ function Invoke-TamiasRestoreTest {
         $pinnedId = $SnapshotId
     }
 
-    # Glob characters would turn an exact --include into a pattern; such files are skipped
+    # Only regular files small enough to restore quickly. Glob characters (* ? [ ]) in a path
+    # would turn an exact --include into a pattern that could match other files, so such files
+    # are skipped rather than escaped
     $candidates = @(ConvertFrom-ResticLsJson -Text $listing.StdOut | Where-Object {
             $_.Type -eq 'file' -and $null -ne $_.Size -and $_.Size -le $MaxFileBytes -and $_.SnapshotPath -notmatch '[\*\?\[\]]'
         })
     if ($candidates.Count -eq 0) {
         throw "Snapshot '$pinnedId' has no file of at most $(Format-TamiasByteSize -Bytes $MaxFileBytes) to test-restore."
     }
+    # A random sample: over many runs, every part of the backup gets tested eventually
     $sample = @(Get-Random -InputObject $candidates -Count ([Math]::Min($SampleSize, $candidates.Count)))
 
+    # Generic lists grow in place; '+=' on an array would copy the whole array on every add
     $failures = New-Object System.Collections.Generic.List[string]
     $files = New-Object System.Collections.Generic.List[object]
     $workDirectory = Join-Path -Path $WorkRoot -ChildPath ([Guid]::NewGuid().ToString('N'))
     $null = New-Item -Path $workDirectory -ItemType Directory -Force
     try {
+        # One restore for the whole sample: each --include names one exact file.
+        # --verify makes restic read every restored file back and check it against the
+        # repository's checksums before reporting success.
         $restoreArgs = @('restore', $pinnedId, '--target', $workDirectory, '--verify')
         foreach ($entry in $sample) {
             $restoreArgs += @('--include', $entry.SnapshotPath)
@@ -129,7 +136,10 @@ function Invoke-TamiasRestoreTest {
                 $file.Restored = $true
                 $file.Passed = $true
 
-                # Independent check: the source, if it has not changed since the snapshot
+                # Independent check, without trusting restic: when the original file still has
+                # the size and modification time recorded in the snapshot (within 2 seconds,
+                # since file systems store times with different precision), it should be
+                # byte-for-byte identical to the restored copy
                 $source = Get-Item -LiteralPath $entry.Path -ErrorAction SilentlyContinue
                 $unchanged = $source -and $entry.ModifiedTime -and $source.Length -eq $entry.Size -and
                     [Math]::Abs(($source.LastWriteTimeUtc - $entry.ModifiedTime.ToUniversalTime()).TotalSeconds) -lt 2
@@ -147,6 +157,7 @@ function Invoke-TamiasRestoreTest {
         }
     }
     finally {
+        # Always, even after an error: the folder holds copies of the user's files
         Remove-Item -LiteralPath $workDirectory -Recurse -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $workDirectory) {
             Write-Warning "[Tamias] Could not delete the restore test folder '$workDirectory'; it holds restored copies of your files, delete it by hand."

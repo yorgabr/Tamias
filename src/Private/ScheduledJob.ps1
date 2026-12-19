@@ -69,8 +69,13 @@ function Get-TamiasLogDirectory {
     Writes the PowerShell script a scheduled task runs for a Tamias backup job.
 
     .DESCRIPTION
-    The script imports Tamias by name (so module upgrades apply automatically), runs the backup
-    and optionally a GFS prune, records everything in a per-run transcript, keeps the 30 most
+    Why a script file: Task Scheduler starts one program with one argument string. Putting the
+    whole job on that command line would mean another layer of quoting, a length limit and
+    settings nobody can read. A small generated script is easy to inspect, runs the same way
+    every time, and doubles as the job's definition (Get-TamiasJobDefinition reads it back).
+
+    The script imports Tamias by name (so module upgrades apply automatically), runs the backup,
+    optionally a restore test and a GFS prune, records everything in a per-run transcript, keeps the 30 most
     recent logs, and exits with 1 on any failure - or 2 when the snapshot was saved but is
     incomplete - so Task Scheduler's "Last Run Result" shows it. Both also show a Windows
     notification that opens the run's log when clicked. An incomplete backup still runs the
@@ -193,6 +198,10 @@ function New-TamiasJobScript {
 
     # Before the prune: prove the new snapshot restores before older ones are deleted. With
     # -JobName, restore-test picks this job's newest snapshot: the one just saved.
+    #
+    # These blocks are double-quoted here-strings (@" ... "@), so $JobName and the other values
+    # are filled in NOW, while `$failed (with a backtick) stays a literal '$failed' that the
+    # generated script will evaluate when it runs.
     $restoreTestBlock = ''
     if ($RestoreTest) {
         $restoreTestBlock = @"
@@ -293,6 +302,8 @@ exit 0
         'RESTORETEST'  = $restoreTestBlock
         'PRUNE'        = $pruneBlock
     }
+    # [regex]::Replace calls the script block once per match (PowerShell converts it to a .NET
+    # MatchEvaluator) and inserts what it returns
     $content = [regex]::Replace($template, '__([A-Z]+)__', {
             param($match)
             $key = $match.Groups[1].Value
@@ -308,7 +319,8 @@ exit 0
     }
     $scriptPath = Join-Path -Path $fullDirectory -ChildPath "$JobName.ps1"
 
-    # CRLF line endings and UTF-8 with BOM, the safe combination for Windows PowerShell 5.1
+    # CRLF line endings and UTF-8 WITH a BOM: Windows PowerShell 5.1 reads a script without a
+    # BOM in the legacy ANSI code page, which would corrupt any accented path in it
     $content = ($content -replace '\r?\n', "`r`n")
     [System.IO.File]::WriteAllText($scriptPath, $content, (New-Object System.Text.UTF8Encoding($true)))
     return $scriptPath
@@ -372,6 +384,9 @@ function Resolve-TamiasAbsolutePath {
 function Register-TamiasScheduledJob {
     [CmdletBinding()]
     param(
+        # Letters, digits, '_' and '-', with spaces allowed only inside the name: a job name
+        # becomes a file name and a task name, and Windows silently drops trailing spaces from
+        # file names, which would make the two disagree
         [Parameter(Mandatory = $true)]
         [ValidatePattern('^[A-Za-z0-9_-]([A-Za-z0-9 _-]*[A-Za-z0-9_-])?$')]
         [string]$JobName,
@@ -390,6 +405,9 @@ function Register-TamiasScheduledJob {
 
     # Always the Windows PowerShell 5.1 host by full path; never whatever 'powershell' resolves to
     $powershellExe = Join-Path -Path $env:SystemRoot -ChildPath 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    # -NoProfile: the user's profile must not change how a backup behaves; -NonInteractive:
+    # nothing may wait for input nobody will type; no -ExecutionPolicy override, so the job
+    # respects the policy (schedule checks it beforehand)
     $actionArguments = '-NoProfile -NonInteractive -WindowStyle Hidden -File "{0}"' -f $ScriptPath
     $action = New-ScheduledTaskAction -Execute $powershellExe -Argument $actionArguments
 
@@ -399,6 +417,7 @@ function Register-TamiasScheduledJob {
         $trigger = New-ScheduledTaskTrigger -Daily -At $At
     }
 
+    # Run as the current user ('DOMAIN\user'), without elevation, only while they are logged on
     $userId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
     $principal = New-ScheduledTaskPrincipal -UserId $userId -LogonType Interactive -RunLevel Limited
 
@@ -440,6 +459,7 @@ function Unregister-TamiasScheduledJob {
         throw "Scheduled job '$JobName' (task '$taskName') was not found."
     }
 
+    # -Confirm:$false: the caller (Invoke-Tamias) has already asked through ShouldProcess
     Unregister-ScheduledTask -TaskPath '\' -TaskName $taskName -Confirm:$false -ErrorAction Stop
 
     $scriptPath = Join-Path -Path $JobDirectory -ChildPath "$JobName.ps1"
@@ -462,8 +482,7 @@ function Unregister-TamiasScheduledJob {
     .OUTPUTS
     Tamias.ScheduledJob objects: Name, State, NextRunTime, LastRunTime, LastTaskResult,
     TaskName, ScriptPath, LogDirectory. LastTaskResult 0 means success, 1 failure, 2 a saved
-    but incomplete snapshot; 267011 (0x41303)
-    means the task has not run yet.
+    but incomplete snapshot; 267011 (0x41303) means the task has not run yet.
 #>
 function Get-TamiasScheduledJob {
     [CmdletBinding()]
@@ -537,12 +556,15 @@ function Get-TamiasJobDefinition {
 
     $tokens = $null
     $parseErrors = $null
+    # PowerShell's own parser turns the file into a syntax tree (AST) without running anything;
+    # [ref] lets it hand back the tokens and any syntax errors through those two variables
     $ast = [System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors)
     if ($parseErrors) {
         throw "Job script '$scriptPath' cannot be parsed ($($parseErrors[0].Message)). Recreate the job with 'tamias schedule'."
     }
 
-    # Named arguments of every Invoke-Tamias call, keyed by action
+    # Named arguments of every Invoke-Tamias call, keyed by action, e.g.
+    #   $calls['backup'] = @{ Action = 'backup'; Repository = 'D:\Repo'; Source = @('C:\Data'); ... }
     $calls = @{}
     $commands = $ast.FindAll({
             param($node)
@@ -550,6 +572,8 @@ function Get-TamiasJobDefinition {
         }, $true)
     foreach ($command in $commands) {
         $arguments = @{}
+        # CommandElements is the command split into pieces: [0] the name, then '-Name' parameter
+        # pieces each followed by their value - or by another parameter, for a switch like -Force
         $elements = @($command.CommandElements)
         for ($i = 1; $i -lt $elements.Count; $i++) {
             $element = $elements[$i]
@@ -567,6 +591,7 @@ function Get-TamiasJobDefinition {
             } catch {
                 throw "Job script '$scriptPath' has a non-literal value for -$($element.ParameterName). Recreate the job with 'tamias schedule'."
             }
+            # The value was consumed together with its parameter
             $i++
         }
         if ($arguments.ContainsKey('Action')) {
@@ -625,6 +650,8 @@ function Select-TamiasJobSnapshot {
         [psobject]$Definition
     )
 
+    # Turns a list of paths into one comparable key: Windows form, no trailing '\', upper case,
+    # sorted and de-duplicated, e.g. @('c:\data\', 'C:\Projects') -> 'C:\DATA|C:\PROJECTS'
     $normalize = {
         param([string[]]$Paths)
         (@($Paths | ForEach-Object {

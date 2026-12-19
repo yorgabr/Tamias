@@ -2,6 +2,17 @@
     .SYNOPSIS
     Resolves the default DPAPI credential file path inside per-user local storage.
 
+    .DESCRIPTION
+    How Tamias stores the repository password: Export-Clixml writes a SecureString encrypted
+    with DPAPI (the Windows Data Protection API). DPAPI derives the key from the current user's
+    logon secret on this machine, so only the same Windows user on the same computer can
+    decrypt the file - no key or password has to be stored anywhere, and a copied file is
+    useless elsewhere. The price is that the file must be created again for another user or
+    computer, and that whatever decrypts it (including a scheduled task) must run as that user
+    with their profile loaded.
+
+    %LOCALAPPDATA% is per-user and not roamed, which matches DPAPI's own scope.
+
     .OUTPUTS
     [System.String] Default credential file path.
 #>
@@ -33,6 +44,8 @@ function Read-TamiasCredentialFile {
         throw "PasswordFile '$Path' was not found. Create one with: tamias cred-save -PasswordFile '$Path' (or Read-Host -AsSecureString | Export-Clixml -Path '$Path')."
     }
 
+    # Import-Clixml recognizes the encrypted SecureString in the XML and decrypts it with
+    # DPAPI on the fly; it fails when the file was made by another user or on another machine
     try {
         $imported = Import-Clixml -Path $Path
     }
@@ -40,6 +53,7 @@ function Read-TamiasCredentialFile {
         throw "PasswordFile '$Path' could not be decrypted or parsed via Windows DPAPI: $($_.Exception.Message)"
     }
 
+    # A valid Clixml file can hold any object; only a SecureString is a credential
     if ($imported -isnot [System.Security.SecureString]) {
         throw "PasswordFile '$Path' did not contain a SecureString. Create one with: tamias cred-save -PasswordFile '$Path'."
     }
@@ -93,6 +107,9 @@ function Save-TamiasCredentialFile {
         $null = New-Item -Path $parentDir -ItemType Directory -Force
     }
 
+    # Write to a temporary file next to the target first, then swap it in: an interrupted save
+    # can leave a stray .tmp file, but never a half-written credential file. The GUID keeps two
+    # concurrent saves from writing the same temporary file.
     $tempPath = "$Path.$([Guid]::NewGuid().ToString('N')).tmp"
     try {
         Export-Clixml -InputObject $SecurePassword -Path $tempPath -Force
@@ -191,12 +208,16 @@ function New-TamiasSecretTempFile {
     # so SetAccessControl does not attempt to rewrite owner or SACL (which would need extra privileges).
     [System.IO.File]::WriteAllText($path, '')
     $acl = New-Object System.Security.AccessControl.FileSecurity
+    # (isProtected = $true, preserveInheritance = $false): stop inheriting permissions from the
+    # folder and do not copy the inherited ones either, so the rule added below is the only one
     $acl.SetAccessRuleProtection($true, $false)
     $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
     $rule = New-Object System.Security.AccessControl.FileSystemAccessRule($currentUser, 'FullControl', 'Allow')
     $acl.AddAccessRule($rule)
     [System.IO.File]::SetAccessControl($path, $acl)
 
+    # No BOM and no newline: restic would otherwise read them as part of the password (it trims
+    # surrounding whitespace, but a BOM is not whitespace)
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     [System.IO.File]::WriteAllText($path, (ConvertFrom-SecureStringToPlain -SecureValue $SecureValue), $utf8NoBom)
 
@@ -234,6 +255,7 @@ function Test-TamiasCredentialFile {
     }
 
     $fileItem = Get-Item -Path $Path
+    # The only reliable test of a DPAPI file is to decrypt it; the result never leaves here
     try {
         $secure = Read-TamiasCredentialFile -Path $Path
         return [PSCustomObject]@{
@@ -285,8 +307,8 @@ function Remove-TamiasCredentialFile {
     Files created by New-TamiasSecretTempFile are deleted in a finally block, which does not
     run when the process is killed outright, so a plain-text password can be left on disk.
     Only leftovers older than -MinimumAge are removed: a younger file may belong to a rotation
-    still running in another session (restic is given up to an hour), and deleting it would
-    make that rotation fail.
+    still running in another session (a key change normally takes seconds, but restic may wait
+    for a slow or remote repository), and deleting it would make that rotation fail.
 
     .PARAMETER Directory
     The credential file's directory, where New-TamiasSecretTempFile creates its files.

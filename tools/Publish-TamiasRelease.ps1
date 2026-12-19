@@ -102,17 +102,20 @@ function Invoke-ReleaseNative {
     )
 
     if ($Stream) {
+        # Out-Host prints the output as it arrives instead of collecting it
         & $FilePath @ArgumentList | Out-Host
         $output = @()
     } else {
         $output = & $FilePath @ArgumentList
     }
-    # Callers index the result, so it must stay an array even for one line: write
-    # [string](@(Invoke-ReleaseNative ...)[0]), since [string](...)[0] would cast first and
-    # then take the first CHARACTER of the text
+    # $LASTEXITCODE holds the exit code of the last native program that ran
     if ($AllowedExitCode -notcontains $LASTEXITCODE) {
         throw "[Release] $Purpose failed: '$FilePath $($ArgumentList -join ' ')' exited with code $LASTEXITCODE."
     }
+    # PowerShell unrolls what a function returns, so a one-line answer reaches the caller as a
+    # plain string. Callers that want the first line therefore write
+    # [string](@(Invoke-ReleaseNative ...)[0]): without the @(), [string](...)[0] would cast
+    # first and then take the first CHARACTER of the text.
     return @($output)
 }
 

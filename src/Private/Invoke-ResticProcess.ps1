@@ -47,7 +47,9 @@ function Invoke-ResticProcessOnce {
 
     $binaryPath = Get-ResticBinary
 
-    # Construct explicit process start information for strict channel control and windowless execution
+    # UseShellExecute = $false is required to redirect the standard streams; it also starts
+    # restic directly instead of through the Windows shell. CreateNoWindow keeps a console
+    # window from flashing up, e.g. when a scheduled job runs.
     $pinfo = New-Object System.Diagnostics.ProcessStartInfo
     $pinfo.FileName = $binaryPath
     $pinfo.UseShellExecute = $false
@@ -70,7 +72,10 @@ function Invoke-ResticProcessOnce {
     }
     $pinfo.Arguments = $quotedArguments -join ' '
 
-    # Inject authentication credentials and repository parameters via environment variables
+    # The password and repository travel as environment variables of the CHILD process only:
+    # command-line arguments are visible to every user in Task Manager and process listings,
+    # while a process's environment is readable only by its owner and administrators.
+    # EnvironmentVariables starts as a copy of ours; .Add would throw on a key that exists.
     foreach ($key in $Environment.Keys) {
         if ($pinfo.EnvironmentVariables.ContainsKey($key)) {
             $pinfo.EnvironmentVariables[$key] = [string]$Environment[$key]
@@ -97,6 +102,10 @@ function Invoke-ResticProcessOnce {
         # callers can react while restic runs (e.g. show backup progress). Reading both pipes
         # concurrently also avoids a full-pipe-buffer deadlock. (This replaces earlier
         # Register-ObjectEvent handlers, whose queued actions could be dropped, losing stderr.)
+        # ReadToEndAsync / ReadLineAsync return a Task: a handle to a read that completes later.
+        # Task.Wait(ms) waits at most that long and says whether it finished; GetAwaiter().
+        # GetResult() then returns the value (rethrowing a read error as is, unlike .Result,
+        # which would wrap it in an AggregateException).
         $stdErrTask = $process.StandardError.ReadToEndAsync()
         $stdOutBuilder = New-Object System.Text.StringBuilder
         $pendingLine = $process.StandardOutput.ReadLineAsync()
@@ -111,6 +120,7 @@ function Invoke-ResticProcessOnce {
             if ($null -ne $pendingLine) {
                 if ($pendingLine.Wait(250)) {
                     $line = $pendingLine.GetAwaiter().GetResult()
+                    # $null (not '') means end of stream: restic closed stdout
                     if ($null -eq $line) {
                         $pendingLine = $null
                     } else {
@@ -124,10 +134,12 @@ function Invoke-ResticProcessOnce {
                                 Write-Warning "[Tamias] Live output handling failed and was disabled for this run: $($_.Exception.Message)"
                             }
                         }
+                        # Start reading the next line; only one read may be pending at a time
                         $pendingLine = $process.StandardOutput.ReadLineAsync()
                     }
                 }
             } else {
+                # stdout is finished but restic has not exited yet: just wait for it
                 $null = $process.WaitForExit(250)
             }
 
@@ -184,9 +196,13 @@ function Invoke-ResticProcessOnce {
     .DESCRIPTION
     Detects a lock conflict primarily by restic's stderr message, which is stable across
     versions: restic before 0.17 (possibly still on PATH) returns the generic exit code 1 for
-    every failure type. From restic 0.17.0 on, exit code 11 also signals "repository already locked", so it is accepted
-    too - but never "any non-zero exit", which would unlock and retry on unrelated failures
-    (wrong password, network error, full disk).
+    every failure type. From restic 0.17.0 on, exit code 11 also signals "repository already
+    locked", so it is accepted too - but never "any non-zero exit", which would unlock and
+    retry on unrelated failures (wrong password, network error, full disk).
+
+    Background: restic writes a lock file into the repository while it works, so two runs
+    never modify it at the same time. A run that is killed or crashes leaves its lock behind,
+    and every later run refuses to start until 'restic unlock' removes it.
 
     .PARAMETER Result
     A result object from Invoke-ResticProcessOnce (ExitCode, StdErr).
@@ -266,6 +282,8 @@ function Invoke-ResticProcess {
         [switch]$CaptureOnly
     )
 
+    # "Splatting": a hashtable passed with @runParams binds each key to the parameter of the
+    # same name, so the first run and the retry are guaranteed to use identical settings
     $runParams = @{
         Arguments         = $Arguments
         Environment       = $Environment
@@ -275,18 +293,22 @@ function Invoke-ResticProcess {
     }
     $result = Invoke-ResticProcessOnce @runParams
 
+    # Recovery makes sense only for a repository command (RESTIC_REPOSITORY set) that is not
+    # itself an unlock, and only when the caller did not opt out
     $canRecover = (-not $SuppressAutoUnlock) -and ($Arguments -notcontains 'unlock') -and $Environment.ContainsKey('RESTIC_REPOSITORY')
     if (-not $canRecover -or -not (Test-ResticLockConflict -Result $result)) {
         return $result
     }
 
     Write-Warning '[Tamias] Repository is locked. Removing stale locks (left by restic runs that no longer exist) and retrying once...'
+    # 'restic unlock' removes only stale locks, never one held by a live run
     $unlockResult = Invoke-ResticProcessOnce -Arguments @('unlock') -Environment $Environment -TimeoutSeconds $TimeoutSeconds
     if ($unlockResult.ExitCode -ne 0) {
         Write-Warning "[Tamias] 'restic unlock' failed with exit code $($unlockResult.ExitCode); not retrying."
         return $result
     }
 
+    # Exactly one retry: if a live run holds the lock, waiting here could take hours
     $retryResult = Invoke-ResticProcessOnce @runParams
     if (Test-ResticLockConflict -Result $retryResult) {
         Write-Warning '[Tamias] The repository is still locked: another restic run (on this or another computer) is using it right now. Try again when it finishes; a lock left by a crashed run on another computer becomes removable after 30 minutes.'

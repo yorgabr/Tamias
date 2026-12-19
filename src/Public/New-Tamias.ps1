@@ -4,11 +4,26 @@
     and Restic backup orchestration calls.
 
     .DESCRIPTION
-    Returns a stateful fluent object whose methods (.WithRepository, .WithPassword,
-    .WithPasswordFile, .WithForce, .WithTimeout, .WithRetention, .WithJob, .SaveCredential,
-    .TestCredential, .RotateCredential, .RemoveCredential, .Init, .Backup, .Verify, .Restore,
-    .GfsPrune, .Snapshots, .Ls, .TestRestore, .Schedule, .Unschedule, .Schedules, .Result) return the client
-    instance for concise, readable pipelines without ever storing passwords in plain text.
+    A "fluent" API lets you write a whole workflow as one chain of method calls, where each
+    method returns the same object so the next call can follow:
+
+        (New-Tamias).WithRepository('D:\Repo').WithPasswordFile().Backup(@('C:\Data')).Verify()
+
+    The object remembers its settings (repository, credential, force, timeout, retention, job)
+    and passes them to Invoke-Tamias for every step, so the chain reads like a recipe instead of
+    repeating the same parameters on every command.
+
+    Methods:
+      Settings   .WithRepository, .WithPassword, .WithPasswordFile, .WithForce, .WithTimeout,
+                 .WithRetention, .WithJob
+      Credential .SaveCredential, .TestCredential, .RotateCredential, .RemoveCredential
+      Repository .Init, .Backup, .Verify, .Restore, .GfsPrune, .Snapshots, .Ls, .TestRestore
+      Scheduling .Schedule, .Unschedule, .Schedules
+      Result     .Result - the output of the last step
+
+    Every step fails fast: a failed, cancelled or invalid step throws, so the rest of the chain
+    never runs on top of a broken step. Passwords are only ever held as SecureString objects
+    or in DPAPI credential files, never in plain text.
 
     .PARAMETER Repository
     Optional initial Restic repository path or URL.
@@ -40,6 +55,7 @@ function New-Tamias {
         [string]$PasswordFile
     )
 
+    # The object and all its methods are built in Private\TamiasFluentClient.ps1
     $client = New-TamiasFluentObject
 
     if (-not [string]::IsNullOrWhiteSpace($Repository)) {

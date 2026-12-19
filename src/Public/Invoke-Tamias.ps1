@@ -7,12 +7,13 @@
     remains the single source of truth for versioning.
 
     .OUTPUTS
-    [System.String] Current Semantic Version (e.g. '1.3.1').
+    [System.String] Current Semantic Version (e.g. '2.1.0').
 #>
 function Get-TamiasVersion {
     [CmdletBinding()]
     param()
 
+    # $PSScriptRoot is this file's folder (Public\); the manifest sits one level up
     $moduleRoot = Split-Path -Parent $PSScriptRoot
     $manifestPath = Join-Path -Path $moduleRoot -ChildPath 'Tamias.psd1'
     $manifestData = Import-PowerShellDataFile -Path $manifestPath
@@ -24,11 +25,24 @@ function Get-TamiasVersion {
     Main CLI entrypoint for Tamias backup orchestration engine and DPAPI credential management.
 
     .DESCRIPTION
-    Exposes high-level commands to manage Windows DPAPI-encrypted credential files
-    (cred-save, cred-test, cred-rotate, cred-remove) and execute Restic operations
-    (init, backup, verify, restore, gfs-prune, snapshots, ls), and schedules unattended backups
-    with Windows Task Scheduler for the current user, without administrator rights
-    (schedule, unschedule, schedules).
+    One command, also available as 'tamias', for everything Tamias does. -Action picks the
+    operation:
+
+      Credentials   cred-save, cred-test, cred-rotate, cred-remove
+                    Store the repository password encrypted with Windows DPAPI (readable
+                    only by you, on this computer), check it, change it, delete it.
+      Repository    init, backup, verify, restore, gfs-prune, snapshots, ls, restore-test
+                    Run restic on a repository: create it, back up, check its integrity,
+                    restore, apply the retention policy, list snapshots and their files, and
+                    prove that a snapshot really restores.
+      Scheduling    schedule, unschedule, schedules
+                    Register unattended backups with Windows Task Scheduler for the current
+                    user, without administrator rights.
+
+    The password never appears on a command line: restic receives it through its process
+    environment only. Destructive actions (restore, gfs-prune, cred-rotate, overwriting or
+    removing a credential, replacing or removing a job) ask for confirmation unless -Force is
+    given, and all of them support -WhatIf.
 
     .PARAMETER Action
     The operational command: init, backup, verify, restore, gfs-prune, snapshots, ls,
@@ -84,7 +98,9 @@ function Get-TamiasVersion {
     Target snapshot identifier for restore routines (defaults to 'latest').
 
     .PARAMETER KeepDaily
-    Number of daily snapshots to retain in GFS cycle.
+    Number of daily snapshots to retain in GFS cycle. GFS ("grandfather-father-son") keeps the
+    newest snapshot of each of the last N days, weeks, months and years, so recent history is
+    fine-grained while old history stays available at a coarser grain.
 
     .PARAMETER KeepWeekly
     Number of weekly snapshots to retain in GFS cycle.
@@ -162,6 +178,10 @@ function Get-TamiasVersion {
     tamias restore -JobName Nightly -Target "D:\Restored" -Include "C:\Users\Public\Documents\report.docx"
 #>
 function Invoke-Tamias {
+    # SupportsShouldProcess adds -WhatIf and -Confirm. ConfirmImpact 'High' means that, with
+    # PowerShell's default $ConfirmPreference, every $PSCmdlet.ShouldProcess() call below asks
+    # the user before going on - which is why only destructive operations call it.
+    # Parameter sets: -Version and -Help stand alone; everything else needs -Action.
     [CmdletBinding(DefaultParameterSetName = 'ActionSet', SupportsShouldProcess = $true, ConfirmImpact = 'High')]
     [Alias('tamias')]
     param(
@@ -241,6 +261,8 @@ function Invoke-Tamias {
         [ValidateRange(1, 1000)]
         [int]$SampleSize = 5,
 
+        # ValidatePattern on -JobName above: see Register-TamiasScheduledJob for why job names
+        # are restricted
         [Parameter(Mandatory = $true, ParameterSetName = 'VersionSet')]
         [switch]$Version,
 
@@ -265,6 +287,8 @@ function Invoke-Tamias {
     if ($Exclude -and $Action -notin @('backup', 'restore', 'schedule')) {
         throw "Parameter -Exclude is only supported for the backup, restore and schedule actions (got '$Action')."
     }
+    # $PSBoundParameters holds only what the caller actually passed, so a parameter with a
+    # default value (like -JobName 'Backup') counts only when it was given explicitly
     $jobNameActions = @('schedule', 'unschedule', 'backup', 'verify', 'restore', 'snapshots', 'ls', 'gfs-prune', 'restore-test')
     if ($PSBoundParameters.ContainsKey('JobName') -and $Action -notin $jobNameActions) {
         throw "Parameter -JobName is only supported for the $($jobNameActions -join ', ') actions (got '$Action')."
@@ -358,6 +382,8 @@ function Invoke-Tamias {
         return $removed
     }
 
+    # schedule checks everything that would make the job fail later, when nobody is watching,
+    # and refuses now with a clear message instead
     if ($Action -eq 'schedule') {
         if (-not $Repository) { throw 'Parameter -Repository is required for the schedule action.' }
         if (-not $Source) { throw 'Parameter -Source is required for the schedule action.' }
@@ -375,6 +401,7 @@ function Invoke-Tamias {
         if (-not (Test-Path -LiteralPath $jobCredPath -PathType Leaf)) {
             throw "Credential file '$jobCredPath' was not found. Run 'tamias cred-save' first (as the same Windows user the job will run as)."
         }
+        # The job runs as this same user, so if this session can decrypt the file, the job can
         $credCheck = Test-TamiasCredentialFile -Path $jobCredPath
         if (-not $credCheck.Valid) {
             throw "Credential file '$jobCredPath' cannot be decrypted by this user on this machine ($($credCheck.Error)). Save it again with 'tamias cred-save'."
@@ -393,6 +420,8 @@ function Invoke-Tamias {
         # Local repositories (relative paths) become absolute; drive paths, UNC paths and
         # backend URLs ('sftp:', 's3:', 'rest:http://...') are kept as given
         $jobRepository = $Repository
+        # The regex matches anything that starts with 'letters:' - a drive ('D:') as well as a
+        # backend scheme ('sftp:') - neither of which may be resolved against the current folder
         if ($Repository -notmatch '^[A-Za-z][A-Za-z0-9+.-]*:' -and -not $Repository.StartsWith('\\')) {
             $jobRepository = Resolve-TamiasAbsolutePath -Path $Repository
         }
@@ -403,6 +432,7 @@ function Invoke-Tamias {
         # Only replacing a job asks for confirmation (like cred-save), but -WhatIf must still
         # stop a brand-new registration
         $scheduleOperation = if ($existingTask) { 'Replace existing scheduled job' } else { 'Register scheduled job' }
+        # ($WhatIfPreference is $true inside this function when the caller passed -WhatIf)
         if (($existingTask -or $WhatIfPreference) -and -not ($Force -or $PSCmdlet.ShouldProcess($taskName, $scheduleOperation))) {
             Write-Host '[Tamias] Schedule cancelled.' -ForegroundColor Yellow
             return
@@ -431,6 +461,9 @@ function Invoke-Tamias {
         }
         $jobScriptPath = New-TamiasJobScript @jobScriptParams
 
+        # The script is written before the task is registered (the task needs its path). If the
+        # registration fails, put the old script back - or remove the new one - so the job is
+        # left exactly as it was before this call
         try {
             $null = Register-TamiasScheduledJob -JobName $JobName -ScriptPath $jobScriptPath -At $At -DaysOfWeek $DaysOfWeek
         }
@@ -491,6 +524,13 @@ function Invoke-Tamias {
         throw 'Parameter -Repository is required for all actions.'
     }
 
+    # cred-rotate changes the repository password AND the saved credential. The two must never
+    # end up out of step, or the repository could no longer be opened. The order is:
+    #   1. stage the new password, DPAPI-encrypted, as '<credential>.pending';
+    #   2. let restic switch the repository key ('key passwd');
+    #   3. on success, swap '.pending' in over the old credential file;
+    #      on failure, delete '.pending' - the old credential is still correct.
+    # Whatever is interrupted, one of the two files on disk matches the repository.
     if ($Action -eq 'cred-rotate') {
         if ($Password) {
             throw 'Action cred-rotate operates on a DPAPI credential file; use -PasswordFile and -NewPassword instead of -Password.'
@@ -517,6 +557,7 @@ function Invoke-Tamias {
         # leading/trailing whitespace would make the repository key differ from the saved credential
         $nextPlainCheck = ConvertFrom-SecureStringToPlain -SecureValue $nextSecure
         $hasEdgeWhitespace = ($nextPlainCheck -ne $nextPlainCheck.Trim())
+        # Drop the plain-text copy as soon as it has been checked
         $nextPlainCheck = $null
         if ($hasEdgeWhitespace) {
             throw 'New password cannot start or end with whitespace: restic trims it when reading the new password, so the repository key and the saved credential would no longer match.'
@@ -645,9 +686,10 @@ function Invoke-Tamias {
         }
         'backup' {
             if (-not $Source) { throw 'Parameter -Source is required for backup operations.' }
-            # --json goes last so the source paths keep their argument positions
-            # Backup excludes match the native Windows path, so they are passed through unchanged;
-            # --iexclude because Windows paths are case-insensitive
+            # Backup excludes match the native Windows path, so they are passed through unchanged
+            # (unlike restore filters, which use the snapshot form); --iexclude because Windows
+            # paths are case-insensitive. --json makes restic report progress as JSON lines,
+            # which Write-TamiasResticJsonLine turns into a progress bar while the backup runs.
             $filterArgs = @()
             foreach ($pattern in $Exclude) {
                 $filterArgs += @('--iexclude', $pattern)
@@ -658,11 +700,16 @@ function Invoke-Tamias {
             try {
                 $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds -OutputLineHandler $progressHandler
             } finally {
+                # Remove the progress bar even when the backup fails or is interrupted
                 Write-Progress -Id 1 -Activity 'Tamias backup' -Completed
             }
         }
         'verify' {
             Write-Host '[Tamias] Verifying repository structural and data integrity...' -ForegroundColor Cyan
+            # 'restic check' verifies the repository's structure; --read-data-subset=1/10 also
+            # reads and verifies part 1 of the stored data split into 10 parts - a middle ground
+            # between structure-only and reading everything. Note that 'n/t' always selects the
+            # SAME part; restic picks a random subset only for the 'x%' or size forms.
             $result = Invoke-ResticProcess -Arguments @('check', '--read-data-subset=1/10') -Environment $envMap -TimeoutSeconds $TimeoutSeconds
         }
         'restore' {
@@ -683,6 +730,7 @@ function Invoke-Tamias {
                 $filterArgs += @('--iexclude', (ConvertTo-ResticSnapshotPattern -Pattern $pattern))
             }
             $cliArgs = @('restore', $SnapshotId, '--target', $Target) + $filterArgs + @('--json')
+            # Called for every line restic prints, while it prints it (see Invoke-ResticProcessOnce)
             $progressHandler = { param($line) Write-TamiasResticJsonLine -Line $line -Activity 'Tamias restore' }
             try {
                 $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds -OutputLineHandler $progressHandler
@@ -697,6 +745,9 @@ function Invoke-Tamias {
             }
 
             Write-Host '[Tamias] Executing Grandfather-Father-Son (GFS) retention prune cycle...' -ForegroundColor Cyan
+            # 'forget' decides which snapshots fall outside the policy and drops them from the
+            # list; '--prune' then actually deletes the data no remaining snapshot needs. Without
+            # --prune, forgotten snapshots would still take up space.
             $cliArgs = @(
                 'forget',
                 '--keep-daily', $KeepDaily.ToString(),
@@ -757,6 +808,9 @@ function Invoke-Tamias {
         }
     }
 
+    # Write-Error, not throw: the failure is reported through the error stream (so -ErrorAction
+    # and try/catch work as usual) while the caller still receives the result, with restic's
+    # stderr, to inspect
     if ($result.ExitCode -ne 0) {
         Write-Error "[Tamias] Action '$Action' failed with exit code $($result.ExitCode)."
         if ($Action -in @('snapshots', 'ls')) {

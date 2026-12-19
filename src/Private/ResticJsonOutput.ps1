@@ -34,6 +34,11 @@ function Format-TamiasByteSize {
     Presents one line of restic --json output (backup or restore) while restic runs.
 
     .DESCRIPTION
+    With --json, restic prints one JSON object per line instead of its usual text, which a
+    program can read reliably. During a backup it sends a 'status' line many times per second
+    (Tamias limits that with RESTIC_PROGRESS_FPS), 'error' lines for files it cannot read, and
+    one 'summary' line at the end.
+
     Used as Invoke-ResticProcess's -OutputLineHandler. Message types documented for restic
     0.16: 'status' becomes a Write-Progress update, 'error' an immediate warning, and
     'summary' a one-line result on the host. Anything that is not a JSON object (or an
@@ -60,6 +65,8 @@ function Write-TamiasResticJsonLine {
         return
     }
 
+    # Only something that looks like a JSON object is parsed; a parse failure is not an error,
+    # the line is simply shown as plain text below
     $message = $null
     if ($Line.TrimStart().StartsWith('{')) {
         try {
@@ -76,6 +83,8 @@ function Write-TamiasResticJsonLine {
 
     switch ($message.message_type) {
         'status' {
+            # percent_done is a fraction (0.0-1.0); clamp it so Write-Progress never gets an
+            # out-of-range value
             $percent = [int][Math]::Floor([double]$message.percent_done * 100)
             $percent = [Math]::Max(0, [Math]::Min(100, $percent))
 
@@ -83,6 +92,7 @@ function Write-TamiasResticJsonLine {
             $filesDone = if ($message.PSObject.Properties['files_done']) { $message.files_done } else { $message.files_restored }
             $bytesDone = if ($message.PSObject.Properties['bytes_done']) { $message.bytes_done } else { $message.bytes_restored }
 
+            # While restic is still counting the files, the totals are 0: show 'Scanning...'
             $statusText = if ([double]$message.total_bytes -gt 0) {
                 '{0}% - {1} of {2} files, {3} of {4}' -f $percent, [int64]$filesDone, [int64]$message.total_files,
                     (Format-TamiasByteSize -Bytes ([double]$bytesDone)), (Format-TamiasByteSize -Bytes ([double]$message.total_bytes))
@@ -90,6 +100,7 @@ function Write-TamiasResticJsonLine {
                 'Scanning...'
             }
 
+            # A fixed Id makes every update redraw the same progress bar instead of adding one
             $progressParams = @{
                 Id              = 1
                 Activity        = $Activity
@@ -117,6 +128,7 @@ function Write-TamiasResticJsonLine {
             Write-Warning ("[restic] {0} ({1} {2})" -f $errorText, $message.during, $message.item)
         }
         'summary' {
+            # Only a backup summary has a snapshot_id; otherwise it is a restore summary
             if ($message.PSObject.Properties['snapshot_id']) {
                 $shortId = ([string]$message.snapshot_id).Substring(0, [Math]::Min(8, ([string]$message.snapshot_id).Length))
                 Write-Host ("[Tamias] Snapshot {0} saved: {1} new, {2} changed, {3} unchanged files; {4} added in {5:N0} s." -f `

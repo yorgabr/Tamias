@@ -29,7 +29,9 @@ function Get-TamiasJobNameCompletion {
         return
     }
 
+    # Task names are 'Tamias - <job>'; the prefix is stripped to offer just the job names
     $prefix = Get-TamiasScheduledTaskName -JobName ''
+    # The user may already have typed an opening quote ('My J<Tab>)
     $typed = $WordToComplete.Trim("'", '"')
 
     $names = @(Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue |
@@ -39,6 +41,7 @@ function Get-TamiasJobNameCompletion {
             Sort-Object)
 
     foreach ($name in $names) {
+        # A name with a space must be inserted quoted, or it would become two arguments
         $completionText = if ($name -match '\s') { "'" + $name.Replace("'", "''") + "'" } else { $name }
         [System.Management.Automation.CompletionResult]::new($completionText, $name, 'ParameterValue', "Scheduled job '$name'")
     }

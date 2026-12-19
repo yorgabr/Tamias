@@ -113,6 +113,8 @@ function Get-ConventionalCommitBumpType {
     $hasFeat = $false
     $hasFix = $false
 
+    # Conventional Commits: 'type(optional scope): description'. A '!' right before the colon
+    # ('feat!:', 'fix(api)!:') or a 'BREAKING CHANGE:' footer marks a breaking change.
     foreach ($item in $Commits) {
         if ($item.Subject -match '^\w+(\([^)]*\))?!:') { $hasBreaking = $true }
         if ($item.Body -match 'BREAKING[ -]CHANGE:') { $hasBreaking = $true }
@@ -147,6 +149,7 @@ function Get-CommitsInRange {
         [string]$Target
     )
 
+    # 'A..B' means: commits reachable from B but not from A - i.e. everything since the tag
     $range = if ($SinceTag) { "$SinceTag..$Target" } else { $Target }
     $hashes = git -C $repoRoot log $range --pretty=format:'%H' 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $hashes) {

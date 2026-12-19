@@ -9,6 +9,15 @@
     decodes back to exactly the original value - including paths with spaces, embedded double
     quotes, empty strings and trailing backslashes such as "C:\My Docs\".
 
+    The rules being reproduced (how the C runtime splits a command line into argv):
+      - an argument containing a space or tab must be wrapped in double quotes;
+      - a literal double quote inside it is written as \";
+      - backslashes are literal EXCEPT right before a double quote, where each one must be
+        doubled - so a value ending in a backslash needs that backslash doubled, or it would
+        escape the closing quote and swallow the rest of the command line.
+
+    Examples:  backup -> backup    C:\My Docs\ -> "C:\My Docs\\"    a"b -> "a\"b"
+
     .PARAMETER Value
     The raw argument value to quote.
 

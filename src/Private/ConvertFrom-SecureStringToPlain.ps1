@@ -22,6 +22,8 @@ function ConvertFrom-SecureStringToPlain {
         [System.Security.SecureString]$SecureValue
     )
 
+    # SecureStringToBSTR decrypts the value into a block of unmanaged memory (a BSTR) and
+    # returns a pointer to it; PtrToStringBSTR then copies that block into a normal string
     $bstrPtr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($SecureValue)
     try {
         return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstrPtr)

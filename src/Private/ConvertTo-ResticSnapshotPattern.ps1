@@ -32,6 +32,7 @@ function ConvertTo-ResticSnapshotPattern {
         [string]$Pattern
     )
 
+    # Work with forward slashes only; '\\' is a regex matching ONE literal backslash
     $normalized = $Pattern -replace '\\', '/'
 
     # Absolute drive path: 'C:/...' or a bare 'C:' becomes '/C/...'. A drive-relative form such

@@ -4,16 +4,26 @@
     management and Restic repository operations.
 
     .DESCRIPTION
-    Every step fails fast: a failed, cancelled or invalid step throws and the rest of the chain
-    is not run. Destructive steps (Restore, GfsPrune, RotateCredential, RemoveCredential,
-    SaveCredential over an existing file, Unschedule, and Schedule over an existing job) ask
-    for confirmation like the CLI does, unless WithForce() was called - required for
-    unattended use. A failing step always ends in the chain's own exception (with restic's
-    stderr), also when the caller runs with $ErrorActionPreference = 'Stop': steps call
-    Invoke-Tamias with -ErrorAction Continue, so its error record cannot pre-empt that message.
-    WithTimeout() and WithRetention() set defaults that every later step
-    (including Schedule) uses. WithJob() points Backup, Verify, Restore, GfsPrune, Snapshots
-    and Ls (and TestRestore) at a scheduled job instead of WithRepository()/WithPasswordFile().
+    How it is built: Windows PowerShell 5.1 classes are awkward inside modules, so the client
+    is a plain object with ScriptMethod members. Inside a ScriptMethod, $this is the object the
+    method was called on; every method stores what it needs in $this.State and returns $this,
+    which is what makes chaining possible. Each operation is a thin layer over Invoke-Tamias:
+    it collects the parameters from State into a hashtable and splats it (@invokeParams).
+
+    Rules every step follows:
+      - Fail fast: a failed, cancelled or invalid step throws, and the rest of the chain is not
+        run (Assert-TamiasFluentResult, at the end of this file).
+      - Same safety as the CLI: destructive steps (Restore, GfsPrune, RotateCredential,
+        RemoveCredential, SaveCredential over an existing file, Unschedule, Schedule over an
+        existing job) ask for confirmation unless WithForce() was called - which unattended
+        scripts need.
+      - Informative failures: a failing step ends in the chain's own exception, with restic's
+        stderr, also when the caller runs with $ErrorActionPreference = 'Stop'. Steps call
+        Invoke-Tamias with -ErrorAction Continue so its error record cannot pre-empt that
+        message.
+      - Defaults: WithTimeout() and WithRetention() apply to every later step, including
+        Schedule. WithJob() points Backup, Verify, Restore, GfsPrune, Snapshots, Ls and
+        TestRestore at a scheduled job instead of WithRepository()/WithPasswordFile().
 
     .OUTPUTS
     [PSCustomObject] Fluent Tamias builder instance.
@@ -50,6 +60,8 @@ function New-TamiasFluentObject {
 
     $client | Add-Member -MemberType ScriptMethod -Name 'WithPassword' -Value {
         param([Parameter(Mandatory = $true)][System.Security.SecureString]$Password)
+        # A password and a password file are alternatives: setting one clears the other, just
+        # as Invoke-Tamias refuses -Password together with -PasswordFile
         $this.State.Password = $Password
         $this.State.PasswordFile = $null
         return $this
@@ -57,6 +69,7 @@ function New-TamiasFluentObject {
 
     $client | Add-Member -MemberType ScriptMethod -Name 'WithPasswordFile' -Value {
         param([Parameter(Mandatory = $false)][string]$PasswordFile)
+        # No argument means the default credential file that 'tamias cred-save' writes
         if ([string]::IsNullOrWhiteSpace($PasswordFile)) {
             $this.State.PasswordFile = Get-DefaultTamiasCredentialPath
         } else {
@@ -145,6 +158,7 @@ function New-TamiasFluentObject {
 
         $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'SaveCredential'
+        # From now on, later steps unlock the repository with the file just written
         $this.State.PasswordFile = $targetPath
         $this.State.Password = $null
         return $this
@@ -223,6 +237,7 @@ function New-TamiasFluentObject {
 
         $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'RemoveCredential'
+        # Forget a file that no longer exists, so a later step cannot try to use it
         if ($this.State.PasswordFile -eq $targetPath) {
             $this.State.PasswordFile = $null
         }
@@ -321,6 +336,8 @@ function New-TamiasFluentObject {
         # With WithJob() and no WithRetention(), values not given come from the job's retention
         $useJobRetention = (-not [string]::IsNullOrWhiteSpace($this.State.JobName)) -and -not $this.State.RetentionSet
         $keepGiven = @{ KeepDaily = $KeepDaily; KeepWeekly = $KeepWeekly; KeepMonthly = $KeepMonthly; KeepYearly = $KeepYearly }
+        # For each value: an explicit argument wins; otherwise WithRetention()/the defaults,
+        # unless the job's own retention should apply (then the parameter is left out)
         foreach ($keepName in @($keepGiven.Keys)) {
             if ($keepGiven[$keepName] -ge 0) {
                 $invokeParams[$keepName] = $keepGiven[$keepName]
@@ -485,6 +502,8 @@ function Assert-TamiasFluentResult {
         [string]$Operation
     )
 
+    # Invoke-Tamias answers in three shapes: a restic result (ExitCode), a restore test (Passed)
+    # and a credential check (Valid). Nothing at all means a declined confirmation or -WhatIf.
     if ($null -eq $Result) {
         throw "[Tamias] $Operation() was cancelled or produced no result; the remaining chained operations were not run."
     }

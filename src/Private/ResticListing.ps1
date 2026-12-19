@@ -54,6 +54,7 @@ function ConvertFrom-ResticTimestamp {
         return $null
     }
 
+    # Keep the dot and the first 7 digits ($1), drop the rest: '.123456789' -> '.1234567'
     $trimmed = $Value -replace '(\.\d{7})\d+', '$1'
     $parsed = [DateTimeOffset]::MinValue
     if ([DateTimeOffset]::TryParse($trimmed, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::None, [ref]$parsed)) {
@@ -65,6 +66,12 @@ function ConvertFrom-ResticTimestamp {
 <#
     .SYNOPSIS
     Attaches a default display property set so objects show as a compact table.
+
+    .DESCRIPTION
+    PowerShell shows an object without a format definition as a list of ALL its properties.
+    A DefaultDisplayPropertySet, stored in the object's PSStandardMembers, tells it which few
+    to show by default - the same mechanism built-in cmdlets use - while every property stays
+    on the object for Select-Object, Where-Object and scripts.
 
     .PARAMETER InputObject
     The object to decorate.
@@ -114,6 +121,7 @@ function ConvertFrom-ResticSnapshotsJson {
     # element. Assignment yields the array itself in both 5.1 and 7.
     $snapshots = $Json | ConvertFrom-Json
     foreach ($snapshot in $snapshots) {
+        # PSTypeName gives the object a type name of its own, which tests and users can check
         $item = [PSCustomObject]@{
             PSTypeName = 'Tamias.Snapshot'
             Id         = [string]$snapshot.short_id
@@ -125,6 +133,7 @@ function ConvertFrom-ResticSnapshotsJson {
             FullId     = [string]$snapshot.id
         }
         Set-TamiasDefaultDisplay -InputObject $item -PropertyName @('Id', 'Time', 'Hostname', 'Paths')
+        # A bare expression writes the object to the pipeline (like 'return', but keeps looping)
         $item
     }
 }
@@ -164,6 +173,7 @@ function ConvertFrom-ResticLsJson {
         return
     }
 
+    # Join a batch of lines into one JSON array text, '[line1,line2,...]', and parse it at once
     $lines = @($Text -split '\r?\n' | Where-Object { $_.TrimStart().StartsWith('{') })
     for ($offset = 0; $offset -lt $lines.Count; $offset += $BatchSize) {
         $last = [Math]::Min($offset + $BatchSize, $lines.Count) - 1
@@ -173,6 +183,7 @@ function ConvertFrom-ResticLsJson {
         $records = $batchJson | ConvertFrom-Json
         foreach ($record in $records) {
             $kind = if ($record.PSObject.Properties['struct_type']) { $record.struct_type } else { $record.message_type }
+            # 'node' records are files and folders; skip the snapshot header and anything else
             if ($kind -ne 'node') {
                 continue
             }

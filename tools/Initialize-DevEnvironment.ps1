@@ -1,14 +1,21 @@
 ﻿<#
     .SYNOPSIS
     Bootstraps current-user development dependencies (Pester, PSScriptAnalyzer, Invoke-Build).
+
+    .DESCRIPTION
+    Installs whatever tools\DevDependencies.psd1 lists and is missing or too old, into the
+    CurrentUser scope (Documents\WindowsPowerShell\Modules), so no administrator rights are
+    needed. Safe to run again at any time: modules that are already suitable are skipped. The
+    CI workflow runs this same script, so local and CI builds use the same tools.
 #>
 [CmdletBinding()]
 param()
 
-# Forces TLS 1.2 usage for secure PackageManagement API interactions on older Windows 11 builds
+# The PowerShell Gallery requires TLS 1.2, which .NET Framework does not always offer by default
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-# Scope module repository installs strictly to CurrentUser to bypass admin privilege requirements
+# Trust the PowerShell Gallery for this user, so Install-Module does not stop to ask about an
+# "untrusted repository" for every module (the installs below use -Scope CurrentUser)
 Set-PSRepository -Name 'PSGallery' -InstallationPolicy Trusted
 
 # Minimum versions come from the same file tamias.build.ps1 reads, so both always agree

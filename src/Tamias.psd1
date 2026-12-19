@@ -1,6 +1,12 @@
 <#
     .SYNOPSIS
     Module manifest for Tamias backup orchestration engine.
+
+    .DESCRIPTION
+    ModuleVersion is the single source of truth for the version: Get-TamiasVersion reads it at
+    run time, and tools\Update-TamiasVersion.ps1 -UpdateManifest is the only thing that should
+    change it. Export lists are explicit on purpose: wildcards would make PowerShell load the
+    whole module just to find out what it offers, and could expose private helpers.
 #>
 @{
     RootModule           = 'Tamias.psm1'
