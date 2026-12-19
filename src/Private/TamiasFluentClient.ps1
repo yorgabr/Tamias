@@ -8,7 +8,10 @@
     is not run. Destructive steps (Restore, GfsPrune, RotateCredential, RemoveCredential,
     SaveCredential over an existing file, Unschedule, and Schedule over an existing job) ask
     for confirmation like the CLI does, unless WithForce() was called - required for
-    unattended use. WithTimeout() and WithRetention() set defaults that every later step
+    unattended use. A failing step always ends in the chain's own exception (with restic's
+    stderr), also when the caller runs with $ErrorActionPreference = 'Stop': steps call
+    Invoke-Tamias with -ErrorAction Continue, so its error record cannot pre-empt that message.
+    WithTimeout() and WithRetention() set defaults that every later step
     (including Schedule) uses. WithJob() points Backup, Verify, Restore, GfsPrune, Snapshots
     and Ls (and TestRestore) at a scheduled job instead of WithRepository()/WithPasswordFile().
 
@@ -140,7 +143,7 @@ function New-TamiasFluentObject {
             $invokeParams['Force'] = $true
         }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'SaveCredential'
         $this.State.PasswordFile = $targetPath
         $this.State.Password = $null
@@ -192,7 +195,7 @@ function New-TamiasFluentObject {
             $invokeParams['Force'] = $true
         }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'RotateCredential'
         $this.State.PasswordFile = $targetPath
         return $this
@@ -218,7 +221,7 @@ function New-TamiasFluentObject {
             $invokeParams['Force'] = $true
         }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'RemoveCredential'
         if ($this.State.PasswordFile -eq $targetPath) {
             $this.State.PasswordFile = $null
@@ -235,7 +238,7 @@ function New-TamiasFluentObject {
         if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Init'
         return $this
     }
@@ -256,7 +259,7 @@ function New-TamiasFluentObject {
         Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Backup'
         return $this
     }
@@ -269,7 +272,7 @@ function New-TamiasFluentObject {
         Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Verify'
         return $this
     }
@@ -298,7 +301,7 @@ function New-TamiasFluentObject {
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Restore'
         return $this
     }
@@ -330,7 +333,7 @@ function New-TamiasFluentObject {
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'GfsPrune'
         return $this
     }
@@ -425,7 +428,7 @@ function New-TamiasFluentObject {
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Schedule'
         return $this
     }
@@ -439,7 +442,7 @@ function New-TamiasFluentObject {
         }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
-        $this.State.LastResult = Invoke-Tamias @invokeParams
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'Unschedule'
         return $this
     }

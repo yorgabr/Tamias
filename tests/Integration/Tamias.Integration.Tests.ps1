@@ -236,6 +236,20 @@ Describe 'Fluent Builder Interface (New-Tamias)' {
         Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'backup' } -Times 0 -Exactly
     }
 
+    It 'Reports a failed step the same way when the caller uses ErrorActionPreference Stop' {
+        # Regression: GitHub Actions' powershell shell starts every step with
+        # $ErrorActionPreference = 'stop', which turned Invoke-Tamias' Write-Error into a
+        # terminating error before the chain could raise its own, more useful message
+        Mock -ModuleName 'Tamias' -CommandName 'Get-ResticBinary' -MockWith { return 'C:\Mock\restic.exe' }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
+            [PSCustomObject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Fatal: repository does not exist' }
+        }
+
+        $ErrorActionPreference = 'Stop'
+        $client = (New-Tamias -Repository 'C:\FluentRepo').WithPassword((New-TestSecureString -PlainText 'Secret'))
+        { $client.Init() } | Should -Throw -ExpectedMessage '*Init()*exit code 1*repository does not exist*'
+    }
+
     It 'Stops the chain when TestCredential finds an invalid credential file' {
         $missingPath = Join-Path -Path $TestDrive -ChildPath 'does-not-exist.cred.xml'
         { (New-Tamias).WithPasswordFile($missingPath).TestCredential() } | Should -Throw -ExpectedMessage '*TestCredential()*invalid credential file*'
