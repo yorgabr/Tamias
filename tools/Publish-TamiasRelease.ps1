@@ -278,7 +278,7 @@ if ($headSubject -eq "chore(release): v$manifestVersion" -and $headTags -contain
     Write-ReleaseStep 'Bumping the version...'
     $bumpArgs = @('-NoProfile', '-File', (Join-Path -Path $RepositoryRoot -ChildPath 'tools\Update-TamiasVersion.ps1'), '-UpdateManifest')
     if ($BumpType) { $bumpArgs += @('-BumpType', $BumpType) }
-    $null = Invoke-ReleaseNative -FilePath $script:PowerShellExe -ArgumentList $bumpArgs -Purpose 'Bumping the version' -Stream
+    $null = Invoke-ReleaseNative -FilePath $script:PowerShellExe -ArgumentList $bumpArgs -Purpose 'Bumping the version (if there is no feat/fix commit since the last tag, nothing needs releasing; to release anyway: Invoke-Build Release -BumpType Patch)' -Stream
     $version = [string](Import-PowerShellDataFile -Path $manifestPath).ModuleVersion
     $headTags = Invoke-ReleaseNative -FilePath 'git' -ArgumentList @('-C', $RepositoryRoot, 'tag', '--points-at', 'HEAD') -Purpose 'Reading the tags of HEAD'
     if ($headTags -notcontains "v$version") {

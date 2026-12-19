@@ -176,14 +176,17 @@ if ($LASTEXITCODE -ne 0) {
 # fail to bind to the mandatory -Commits parameter below
 $commits = @(Get-CommitsInRange -SinceTag $lastTag -Target $targetHash)
 
-if (-not $BumpType) {
-    $BumpType = Get-ConventionalCommitBumpType -Commits $commits
-    if (-not $BumpType) {
+# A separate variable on purpose: -BumpType keeps its ValidateSet after binding, so assigning
+# it an empty detection result would raise a ValidationMetadataException of its own
+$effectiveBumpType = $BumpType
+if (-not $effectiveBumpType) {
+    $effectiveBumpType = Get-ConventionalCommitBumpType -Commits $commits
+    if (-not $effectiveBumpType) {
         throw "No 'feat:', 'fix:' or breaking-change commits found between '$lastTag' and '$Commit'. Nothing to tag automatically - pass -BumpType explicitly to tag anyway."
     }
-    Write-Host "[Bump] Auto-detected bump type from $($commits.Count) commit(s): $BumpType" -ForegroundColor Cyan
+    Write-Host "[Bump] Auto-detected bump type from $($commits.Count) commit(s): $effectiveBumpType" -ForegroundColor Cyan
 } else {
-    Write-Host "[Bump] Using explicit -BumpType override: $BumpType" -ForegroundColor Cyan
+    Write-Host "[Bump] Using explicit -BumpType override: $effectiveBumpType" -ForegroundColor Cyan
 }
 
 # Baseline: the last tag's version; fall back to the manifest for the very first release
@@ -197,7 +200,7 @@ if ($lastTag -and $lastTag -match '^v?(?<ver>\d+\.\d+\.\d+)$') {
     }
 }
 
-$newVersion = switch ($BumpType) {
+$newVersion = switch ($effectiveBumpType) {
     'Major' { New-Object System.Version -ArgumentList ($currentVersion.Major + 1), 0, 0 }
     'Minor' { New-Object System.Version -ArgumentList $currentVersion.Major, ($currentVersion.Minor + 1), 0 }
     'Patch' { New-Object System.Version -ArgumentList $currentVersion.Major, $currentVersion.Minor, ($currentVersion.Build + 1) }
