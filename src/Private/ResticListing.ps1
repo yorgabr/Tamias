@@ -208,3 +208,112 @@ function ConvertFrom-ResticLsJson {
         }
     }
 }
+
+<#
+    .SYNOPSIS
+    Keeps only the snapshots taken on one computer, newest first.
+
+    .DESCRIPTION
+    restic records the computer's host name in every snapshot. Windows host names are
+    case-insensitive, and restic stores whatever case Windows reported, so the comparison
+    ignores case (PowerShell's -eq already does).
+
+    .PARAMETER Snapshot
+    Tamias.Snapshot objects (from ConvertFrom-ResticSnapshotsJson).
+
+    .PARAMETER Hostname
+    The computer whose snapshots to keep.
+#>
+function Select-TamiasHostSnapshot {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [AllowEmptyCollection()]
+        [psobject[]]$Snapshot,
+
+        [Parameter(Mandatory = $true)]
+        [string]$Hostname
+    )
+
+    @($Snapshot | Where-Object { $_ -and $_.Hostname -eq $Hostname }) | Sort-Object -Property Time -Descending
+}
+
+<#
+    .SYNOPSIS
+    Builds the "which computers are in here" hint for host-name errors and warnings.
+
+    .DESCRIPTION
+    The usual reason for "no snapshot from that computer" is a misspelled or changed host
+    name, so the message lists the names that ARE in the repository.
+
+    .PARAMETER Snapshot
+    Tamias.Snapshot objects of the whole repository.
+
+    .OUTPUTS
+    [System.String] A sentence listing the host names, or saying there are no snapshots.
+#>
+function Get-TamiasHostHint {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $false)]
+        [AllowEmptyCollection()]
+        [psobject[]]$Snapshot
+    )
+
+    $hostNames = @($Snapshot | Where-Object { $_ } | ForEach-Object { $_.Hostname } | Sort-Object -Unique)
+    if (-not $hostNames.Count) {
+        return 'The repository has no snapshots yet.'
+    }
+    return "Computers with snapshots in this repository: $($hostNames -join ', ')."
+}
+
+<#
+    .SYNOPSIS
+    Returns the full id of the newest snapshot taken on a given computer.
+
+    .DESCRIPTION
+    Used by restore, ls and restore-test with -Hostname - typically on a replacement computer,
+    restoring the backups of one that is gone. restic's own 'latest' would be the newest
+    snapshot of ANY computer sharing the repository.
+
+    .PARAMETER Hostname
+    The computer whose newest snapshot is wanted.
+
+    .PARAMETER Environment
+    restic environment (RESTIC_REPOSITORY, RESTIC_PASSWORD).
+
+    .PARAMETER TimeoutSeconds
+    Time limit for the 'restic snapshots' run; 0 = no limit.
+
+    .OUTPUTS
+    [System.String] The snapshot's full id.
+#>
+function Resolve-TamiasHostSnapshotId {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Hostname,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable]$Environment,
+
+        [Parameter(Mandatory = $false)]
+        [ValidateRange(0, 2147483647)]
+        [int]$TimeoutSeconds = 0
+    )
+
+    $listing = Invoke-ResticProcess -Arguments @('snapshots', '--json') -Environment $Environment -TimeoutSeconds $TimeoutSeconds -CaptureOnly
+    if ($listing.ExitCode -ne 0) {
+        throw "Could not list the snapshots of repository '$($Environment['RESTIC_REPOSITORY'])' (restic exit code $($listing.ExitCode))."
+    }
+
+    $allSnapshots = @(ConvertFrom-ResticSnapshotsJson -Json $listing.StdOut)
+    $latest = Select-TamiasHostSnapshot -Snapshot $allSnapshots -Hostname $Hostname | Select-Object -First 1
+    if (-not $latest) {
+        throw "Repository '$($Environment['RESTIC_REPOSITORY'])' has no snapshot taken on computer '$Hostname'. $(Get-TamiasHostHint -Snapshot $allSnapshots)"
+    }
+    # Said out loud, not just in -Verbose: on a replacement computer, knowing WHICH backup is
+    # about to be restored (and how old it is) matters
+    Write-Host "[Tamias] Newest snapshot from '$Hostname': $($latest.Id), taken $($latest.Time) ($($latest.Paths -join ', '))." -ForegroundColor Cyan
+    return $latest.FullId
+}

@@ -1666,3 +1666,229 @@ Describe 'Invoke-ResticProcess lock recovery' {
         Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcessOnce' -ParameterFilter { $Arguments[0] -eq 'unlock' } -Times 0 -Exactly
     }
 }
+
+# -Hostname: another computer's snapshots - typically restoring on a replacement computer,
+# where the old computer's scheduled job (and so -JobName) does not exist.
+Describe 'Snapshots of another computer (-Hostname)' {
+    BeforeEach {
+        # Two snapshots of OLD-PC (its host name recorded in different case) and one of NEW-PC
+        $script:HostSnapshotsJson = '[' + (@(
+                '{"time":"2026-12-01T21:00:00Z","paths":["C:\\Data"],"hostname":"OLD-PC","id":"' + ('1' * 64) + '","short_id":"11111111"}'
+                '{"time":"2026-12-10T21:00:00Z","paths":["C:\\Projects"],"hostname":"old-pc","id":"' + ('2' * 64) + '","short_id":"22222222"}'
+                '{"time":"2026-12-15T21:00:00Z","paths":["C:\\Data"],"hostname":"NEW-PC","id":"' + ('3' * 64) + '","short_id":"33333333"}'
+            ) -join ',') + ']'
+        $script:HostPassword = New-TestSecureString -PlainText 'Pass'
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'snapshots' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = $script:HostSnapshotsJson; StdErr = '' }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -ne 'snapshots' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+    }
+
+    It "Lists only that computer's snapshots, ignoring the case of the name, newest first" {
+        $snapshots = @(Invoke-Tamias -Action 'snapshots' -Repository 'D:\Repo' -Password $script:HostPassword -Hostname 'Old-PC')
+        (@($snapshots | ForEach-Object { $_.Id }) -join ',') | Should -Be '22222222,11111111'
+    }
+
+    It 'Warns, naming the computers that do have snapshots, when none match' {
+        $output = @(Invoke-Tamias -Action 'snapshots' -Repository 'D:\Repo' -Password $script:HostPassword -Hostname 'TYPO-PC' 3>&1)
+        $warnings = @($output | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+        $snapshots = @($output | Where-Object { $_ -isnot [System.Management.Automation.WarningRecord] })
+
+        $snapshots.Count | Should -Be 0
+        $warnings.Count | Should -Be 1
+        $warnings[0].Message | Should -Match "TYPO-PC.*NEW-PC"
+    }
+
+    It 'Restores the newest snapshot taken on that computer' {
+        $null = Invoke-Tamias -Action 'restore' -Repository 'D:\Repo' -Password $script:HostPassword -Hostname 'OLD-PC' -Target 'D:\Restored' -Force 6>$null
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+            $Arguments[0] -eq 'restore' -and $Arguments[1] -eq ('2' * 64)
+        }
+    }
+
+    It "Lists the files of that computer's newest snapshot" {
+        $null = Invoke-Tamias -Action 'ls' -Repository 'D:\Repo' -Password $script:HostPassword -Hostname 'NEW-PC' 6>$null
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+            $Arguments[0] -eq 'ls' -and $Arguments[1] -eq ('3' * 64)
+        }
+    }
+
+    It 'Fails clearly, naming the computers in the repository, when that computer has no snapshot' {
+        { Invoke-Tamias -Action 'restore' -Repository 'D:\Repo' -Password $script:HostPassword -Hostname 'TYPO-PC' -Target 'D:\Restored' -Force 6>$null } |
+            Should -Throw -ExpectedMessage "*no snapshot taken on computer 'TYPO-PC'*NEW-PC*"
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly -ParameterFilter { $Arguments[0] -eq 'restore' }
+    }
+
+    It 'Refuses -Hostname where another parameter already picks the snapshot, or where it means nothing' -TestCases @(
+        @{ Splat = @{ Action = 'restore'; Repository = 'D:\Repo'; Target = 'D:\Restored'; SnapshotId = 'abc1234' }; Message = '*do not combine it with -SnapshotId*' }
+        @{ Splat = @{ Action = 'ls'; JobName = 'Nightly' }; Message = '*give only one*' }
+        @{ Splat = @{ Action = 'verify'; Repository = 'D:\Repo' }; Message = '*only supported for the snapshots, ls, restore and restore-test*' }
+    ) {
+        param($Splat, $Message)
+        { Invoke-Tamias @Splat -Hostname 'OLD-PC' -Password $script:HostPassword } | Should -Throw -ExpectedMessage $Message
+    }
+
+    It "Keeps 'tamias -h' meaning -Help although -Hostname also starts with h" {
+        # Regression guard: without the 'h' alias on -Help, '-h' is an ambiguous prefix
+        Mock -ModuleName 'Tamias' -CommandName 'Get-Help' -MockWith { }
+        { Invoke-Tamias -h } | Should -Not -Throw
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Get-Help' -Times 1 -Exactly
+    }
+}
+
+# Repository keys: restic accepts several passwords per repository. A second, "recovery"
+# password is what opens the repository once this computer and its DPAPI credential are gone.
+Describe 'Repository keys (key-list, key-add, key-remove)' {
+    BeforeEach {
+        # The plain-text file key-add hands to restic is created next to the default credential;
+        # point that into TestDrive so the real %LOCALAPPDATA%\Tamias is never touched
+        $script:KeyCredDir = Join-Path -Path $TestDrive -ChildPath ("keys-{0}" -f [Guid]::NewGuid().ToString('N'))
+        Mock -ModuleName 'Tamias' -CommandName 'Get-DefaultTamiasCredentialPath' -MockWith { Join-Path -Path $script:KeyCredDir -ChildPath 'repo.cred.xml' }
+
+        $script:CurrentKeyJson = '{"current":true,"id":"' + ('a' * 64) + '","userName":"mvale","hostName":"OLD-PC","created":"2026-12-01 10:00:00"}'
+        $script:OtherKeyJson = '{"current":false,"id":"' + ('b' * 64) + '","userName":"recovery","hostName":"OLD-PC","created":"2026-12-19 18:00:00"}'
+        $script:KeyListJson = "[$($script:CurrentKeyJson)]"
+        $script:SecretSeen = $null
+        $script:SecretFile = $null
+        $script:KeyPassword = New-TestSecureString -PlainText 'CurrentPass'
+
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'key' -and $Arguments[1] -eq 'list' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = $script:KeyListJson; StdErr = '' }
+        }
+        # A fake 'key add': records what restic would read from the password file, and makes
+        # the next listing show the new key
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'key' -and $Arguments[1] -eq 'add' } -MockWith {
+            $script:SecretFile = $Arguments[3]
+            $script:SecretSeen = [System.IO.File]::ReadAllText($Arguments[3])
+            $script:KeyListJson = "[$($script:CurrentKeyJson),$($script:OtherKeyJson)]"
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'key' -and $Arguments[1] -eq 'remove' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+    }
+
+    It 'Lists keys as objects with a short Id, the current marker and the creation time' {
+        $script:KeyListJson = "[$($script:CurrentKeyJson),$($script:OtherKeyJson)]"
+        $keys = @(Invoke-Tamias -Action 'key-list' -Repository 'D:\Repo' -Password $script:KeyPassword)
+
+        $keys.Count | Should -Be 2
+        $keys[0].Id | Should -Be 'aaaaaaaa'
+        $keys[0].FullId | Should -Be ('a' * 64)
+        $keys[0].Current | Should -BeTrue
+        $keys[1].Current | Should -BeFalse
+        $keys[1].UserName | Should -Be 'recovery'
+        $keys[1].Created | Should -Be ([datetime]::new(2026, 12, 19, 18, 0, 0))
+    }
+
+    It 'Also reads the short ids of restic versions before 0.17' {
+        $script:KeyListJson = '[{"current":true,"id":"abcd1234","userName":"u","hostName":"h","created":"2024-01-02 03:04:05"}]'
+        $keys = @(Invoke-Tamias -Action 'key-list' -Repository 'D:\Repo' -Password $script:KeyPassword)
+        $keys[0].Id | Should -Be 'abcd1234'
+        $keys[0].FullId | Should -Be 'abcd1234'
+    }
+
+    It 'Adds a key through a short-lived password file and returns the new key' {
+        $newKey = Invoke-Tamias -Action 'key-add' -Repository 'D:\Repo' -Password $script:KeyPassword -NewPassword (New-TestSecureString -PlainText 'Recovery-Pass') -KeyLabel 'recovery' 6>$null
+
+        $newKey.Id | Should -Be 'bbbbbbbb'
+        # restic read exactly the new password (no BOM, no newline), and the file is gone
+        $script:SecretSeen | Should -BeExactly 'Recovery-Pass'
+        Test-Path -LiteralPath $script:SecretFile | Should -BeFalse
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+            $line = $Arguments -join ' '
+            $Arguments[1] -eq 'add' -and $line -match '--user recovery' -and $line -notmatch 'Recovery-Pass' -and $Environment['RESTIC_PASSWORD'] -eq 'CurrentPass'
+        }
+    }
+
+    It 'Asks for the new password twice and adds the key when both match' {
+        Mock -ModuleName 'Tamias' -CommandName 'Read-Host' -MockWith { New-TestSecureString -PlainText 'Same-Pass' }
+
+        $null = Invoke-Tamias -Action 'key-add' -Repository 'D:\Repo' -Password $script:KeyPassword 6>$null
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Read-Host' -Times 2 -Exactly
+        $script:SecretSeen | Should -BeExactly 'Same-Pass'
+    }
+
+    It 'Refuses two different entries without touching the repository' {
+        $script:Typed = New-Object System.Collections.Queue
+        $script:Typed.Enqueue('First-Pass')
+        $script:Typed.Enqueue('Other-Pass')
+        Mock -ModuleName 'Tamias' -CommandName 'Read-Host' -MockWith { New-TestSecureString -PlainText ([string]$script:Typed.Dequeue()) }
+
+        { Invoke-Tamias -Action 'key-add' -Repository 'D:\Repo' -Password $script:KeyPassword 6>$null } | Should -Throw -ExpectedMessage '*do not match*'
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly
+    }
+
+    It 'Refuses a new password that is useless or would be stored differently' -TestCases @(
+        @{ Plain = 'CurrentPass'; Message = '*same as the current one*' }
+        @{ Plain = ' Padded'; Message = '*whitespace*' }
+    ) {
+        param($Plain, $Message)
+        { Invoke-Tamias -Action 'key-add' -Repository 'D:\Repo' -Password $script:KeyPassword -NewPassword (New-TestSecureString -PlainText $Plain) 6>$null } |
+            Should -Throw -ExpectedMessage $Message
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly -ParameterFilter { $Arguments[1] -eq 'add' }
+    }
+
+    It 'Changes nothing and asks for no password under -WhatIf' {
+        Mock -ModuleName 'Tamias' -CommandName 'Read-Host' -MockWith { throw 'must not prompt' }
+
+        $null = Invoke-Tamias -Action 'key-add' -Repository 'D:\Repo' -Password $script:KeyPassword -WhatIf
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Read-Host' -Times 0 -Exactly
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly
+    }
+
+    It 'Removes a key given by a prefix of its id, passing restic the full id' {
+        $script:KeyListJson = "[$($script:CurrentKeyJson),$($script:OtherKeyJson)]"
+        $null = Invoke-Tamias -Action 'key-remove' -Repository 'D:\Repo' -Password $script:KeyPassword -KeyId 'BBBB' -Force 6>$null
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+            $Arguments[1] -eq 'remove' -and $Arguments[2] -eq ('b' * 64)
+        }
+    }
+
+    It 'Asks before removing a key (nothing happens under -WhatIf)' {
+        $script:KeyListJson = "[$($script:CurrentKeyJson),$($script:OtherKeyJson)]"
+        $null = Invoke-Tamias -Action 'key-remove' -Repository 'D:\Repo' -Password $script:KeyPassword -KeyId 'bbbb' -WhatIf 6>$null
+
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly -ParameterFilter { $Arguments[1] -eq 'remove' }
+    }
+
+    It 'Refuses to remove the wrong key, an unknown one or an ambiguous prefix' -TestCases @(
+        @{ KeyId = 'aaaa'; Message = '*password in use opens*' }
+        @{ KeyId = 'cccc'; Message = "*no key 'cccc'*aaaaaaaa, bbbbbbbb*" }
+        @{ KeyId = 'bbbb'; Message = '*matches 2 keys*' }
+    ) {
+        param($KeyId, $Message)
+        # A third key whose id also starts with 'bbbb', for the ambiguous case
+        $thirdKeyJson = '{"current":false,"id":"bbbb' + ('c' * 60) + '","userName":"x","hostName":"y","created":"2026-12-19 19:00:00"}'
+        $script:KeyListJson = "[$($script:CurrentKeyJson),$($script:OtherKeyJson),$thirdKeyJson]"
+        if ($KeyId -eq 'cccc') {
+            $script:KeyListJson = "[$($script:CurrentKeyJson),$($script:OtherKeyJson)]"
+        }
+
+        { Invoke-Tamias -Action 'key-remove' -Repository 'D:\Repo' -Password $script:KeyPassword -KeyId $KeyId -Force 6>$null } | Should -Throw -ExpectedMessage $Message
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 0 -Exactly -ParameterFilter { $Arguments[1] -eq 'remove' }
+    }
+
+    It 'Requires -KeyId for key-remove' {
+        { Invoke-Tamias -Action 'key-remove' -Repository 'D:\Repo' -Password $script:KeyPassword } | Should -Throw -ExpectedMessage '*KeyId is required*'
+    }
+
+    It 'Rejects the key parameters on other actions' -TestCases @(
+        @{ Splat = @{ Action = 'key-list'; KeyId = 'abcd' }; Message = '*-KeyId is only supported*' }
+        @{ Splat = @{ Action = 'key-remove'; KeyLabel = 'x'; KeyId = 'abcd' }; Message = '*-KeyLabel is only supported*' }
+        @{ Splat = @{ Action = 'backup'; Source = 'C:\Data' }; NewPassword = $true; Message = '*-NewPassword is only supported*' }
+    ) {
+        param($Splat, $Message, $NewPassword)
+        if ($NewPassword) {
+            $Splat['NewPassword'] = New-TestSecureString -PlainText 'Whatever'
+        }
+        { Invoke-Tamias @Splat -Repository 'D:\Repo' -Password $script:KeyPassword } | Should -Throw -ExpectedMessage $Message
+    }
+}

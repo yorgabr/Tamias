@@ -504,6 +504,37 @@ Describe 'Fluent Builder Interface (New-Tamias)' {
         Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -ParameterFilter { $Action -eq 'schedules' } -MockWith { }
         @((New-Tamias).Schedules().Result()).Count | Should -Be 0
     }
+
+    It 'Forwards FromHost() to the snapshot steps, and the key steps like the CLI' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $client = (New-Tamias -Repository 'D:\Repo').WithForce($true).FromHost('OLD-PC')
+        $null = $client.Snapshots().Ls().Restore('D:\Restored').TestRestore()
+        foreach ($expectedAction in @('snapshots', 'ls', 'restore', 'restore-test')) {
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+                $Action -eq $expectedAction -and $Hostname -eq 'OLD-PC'
+            }
+        }
+
+        $null = $client.Keys().AddKey($null, 'recovery').RemoveKey('bbbb')
+        # The key steps are about the repository, not about one computer's snapshots
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'key-list' -and $Repository -eq 'D:\Repo' -and -not $PesterBoundParameters.ContainsKey('Hostname')
+        }
+        # No password given: Invoke-Tamias prompts for it (twice)
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'key-add' -and $KeyLabel -eq 'recovery' -and -not $PesterBoundParameters.ContainsKey('NewPassword')
+        }
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'key-remove' -and $KeyId -eq 'bbbb' -and $Force
+        }
+    }
+
+    It 'Rejects FromHost() without a computer name' {
+        { (New-Tamias).FromHost(' ') } | Should -Throw -ExpectedMessage '*FromHost()*'
+    }
 }
 
 # cmd.exe plays restic here, so the process plumbing is exercised for real. Skipped where

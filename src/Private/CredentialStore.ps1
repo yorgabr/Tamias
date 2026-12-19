@@ -353,3 +353,116 @@ function Remove-StaleTamiasSecretTempFile {
 
     return $removed
 }
+
+<#
+    .SYNOPSIS
+    Prompts for a new password, optionally twice, and returns it as a SecureString.
+
+    .DESCRIPTION
+    -Twice asks a second time and refuses the password when the two entries differ. Use it
+    when nothing else will ever hold a copy of what was typed - e.g. a recovery key whose
+    password goes on paper: a typo there is only discovered when the key is needed, and then
+    the key cannot open the repository. (cred-rotate needs no second prompt: the DPAPI file it
+    saves holds exactly what was typed, typo included, so repository and credential still
+    match.)
+
+    .PARAMETER Prompt
+    The text shown for the first prompt.
+
+    .PARAMETER Twice
+    Ask a second time and compare the two entries.
+
+    .OUTPUTS
+    [System.Security.SecureString] The password typed.
+#>
+function Read-TamiasNewPassword {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$Prompt,
+
+        [Parameter(Mandatory = $false)]
+        [switch]$Twice
+    )
+
+    $first = Read-Host -AsSecureString -Prompt $Prompt
+    if ($Twice) {
+        $second = Read-Host -AsSecureString -Prompt 'Type the same password again to confirm'
+        if (-not (Test-TamiasSecureStringEqual -First $first -Second $second)) {
+            throw 'The two passwords typed do not match; nothing was changed.'
+        }
+    }
+    return $first
+}
+
+<#
+    .SYNOPSIS
+    Compares two SecureStrings, case-sensitively, without keeping a plain-text copy.
+
+    .DESCRIPTION
+    A SecureString cannot be compared directly: -eq on two of them compares object identity,
+    not content. Both are converted to plain text just for the comparison, and the copies are
+    dropped right after, as everywhere else in Tamias. -ceq because passwords are
+    case-sensitive (plain -eq ignores case in PowerShell).
+
+    .PARAMETER First
+    One of the values to compare.
+
+    .PARAMETER Second
+    The other value.
+
+    .OUTPUTS
+    [System.Boolean] $true when both hold the same text.
+#>
+function Test-TamiasSecureStringEqual {
+    [CmdletBinding()]
+    [OutputType([bool])]
+    param(
+        [Parameter(Mandatory = $true)]
+        [System.Security.SecureString]$First,
+
+        [Parameter(Mandatory = $true)]
+        [System.Security.SecureString]$Second
+    )
+
+    $firstPlain = ConvertFrom-SecureStringToPlain -SecureValue $First
+    $secondPlain = ConvertFrom-SecureStringToPlain -SecureValue $Second
+    $equal = ($firstPlain -ceq $secondPlain)
+    $firstPlain = $null
+    $secondPlain = $null
+    return $equal
+}
+
+<#
+    .SYNOPSIS
+    Rejects a new repository password restic would store differently from what was typed.
+
+    .DESCRIPTION
+    restic reads a new password from a file ('--new-password-file') and trims surrounding
+    whitespace from it. A password typed with a leading or trailing space would therefore not
+    be the password the repository key ends up with - the person keeping it would hold the
+    wrong one. An empty password is refused too.
+
+    .PARAMETER SecureValue
+    The new password.
+#>
+function Assert-TamiasNewPassword {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowNull()]
+        [System.Security.SecureString]$SecureValue
+    )
+
+    if ($null -eq $SecureValue -or $SecureValue.Length -le 0) {
+        throw 'New password cannot be empty.'
+    }
+
+    $plainCheck = ConvertFrom-SecureStringToPlain -SecureValue $SecureValue
+    $hasEdgeWhitespace = ($plainCheck -ne $plainCheck.Trim())
+    # Drop the plain-text copy as soon as it has been checked
+    $plainCheck = $null
+    if ($hasEdgeWhitespace) {
+        throw 'New password cannot start or end with whitespace: restic trims it when reading the new password, so the repository key would not match what was typed.'
+    }
+}

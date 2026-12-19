@@ -13,11 +13,12 @@ src/
   Public/              the commands users call: Invoke-Tamias (alias 'tamias'), New-Tamias
   Private/             internal helpers, one area per file
     Invoke-ResticProcess.ps1    runs restic: quoting, streams, timeout, Ctrl+C, lock recovery
-    CredentialStore.ps1         DPAPI credential files and short-lived secret files
+    CredentialStore.ps1         DPAPI credential files, short-lived secret files, new passwords
+    RepositoryKey.ps1           the repository's keys (passwords): listing them as objects
     ScheduledJob.ps1            job scripts, Task Scheduler registration, reading jobs back
     RestoreTest.ps1             the restore-test engine
     ResticJsonOutput.ps1        progress bar and summary from restic's --json output
-    ResticListing.ps1           snapshot and file listings as objects
+    ResticListing.ps1           snapshot and file listings as objects; picking by host name
     TamiasFluentClient.ps1      the object behind New-Tamias
     ...                         path conversion, notifications, tab completion, restic download
 tests/

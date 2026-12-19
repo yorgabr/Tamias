@@ -22,8 +22,10 @@
         Invoke-Tamias with -ErrorAction Continue so its error record cannot pre-empt that
         message.
       - Defaults: WithTimeout() and WithRetention() apply to every later step, including
-        Schedule. WithJob() points Backup, Verify, Restore, GfsPrune, Snapshots, Ls and
-        TestRestore at a scheduled job instead of WithRepository()/WithPasswordFile().
+        Schedule. WithJob() points Backup, Verify, Restore, GfsPrune, Snapshots, Ls,
+        TestRestore and the key steps at a scheduled job instead of
+        WithRepository()/WithPasswordFile(). FromHost() makes Snapshots, Ls, Restore and
+        TestRestore use another computer's snapshots, like -Hostname.
 
     .OUTPUTS
     [PSCustomObject] Fluent Tamias builder instance.
@@ -44,6 +46,7 @@ function New-TamiasFluentObject {
         KeepYearly     = 1
         RetentionSet   = $false
         JobName        = $null
+        Hostname       = $null
         LastResult     = $null
     }
 
@@ -104,6 +107,17 @@ function New-TamiasFluentObject {
             throw '[Tamias] WithJob() needs the name of a scheduled job.'
         }
         $this.State.JobName = $Name
+        return $this
+    }
+
+    $client | Add-Member -MemberType ScriptMethod -Name 'FromHost' -Value {
+        param([Parameter(Mandatory = $true)][string]$Hostname)
+        # Like -Hostname: Snapshots() lists that computer's snapshots, and Ls(), Restore() and
+        # TestRestore() without a snapshot id use the newest one taken there
+        if ([string]::IsNullOrWhiteSpace($Hostname)) {
+            throw '[Tamias] FromHost() needs the name of the computer whose snapshots to use.'
+        }
+        $this.State.Hostname = $Hostname
         return $this
     }
 
@@ -313,6 +327,7 @@ function New-TamiasFluentObject {
         if ($Exclude) { $invokeParams['Exclude'] = $Exclude }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
+        Set-TamiasFluentHost -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
@@ -364,6 +379,7 @@ function New-TamiasFluentObject {
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
+        Set-TamiasFluentHost -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = @(Invoke-Tamias @invokeParams)
@@ -387,6 +403,7 @@ function New-TamiasFluentObject {
         if ($Recurse) { $invokeParams['Recurse'] = $true }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
+        Set-TamiasFluentHost -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = @(Invoke-Tamias @invokeParams)
@@ -407,11 +424,64 @@ function New-TamiasFluentObject {
         if (-not [string]::IsNullOrWhiteSpace($SnapshotId)) { $invokeParams['SnapshotId'] = $SnapshotId }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
         Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
+        Set-TamiasFluentHost -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         # A failed test is also reported through the error stream; the assert stops the chain
         $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction SilentlyContinue
         Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'TestRestore'
+        return $this
+    }
+
+    $client | Add-Member -MemberType ScriptMethod -Name 'Keys' -Value {
+        # Like Snapshots(): objects, failure through the error stream
+        $invokeParams = @{
+            Action      = 'key-list'
+            ErrorAction = 'Stop'
+        }
+        if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
+        Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
+
+        $this.State.LastResult = @(Invoke-Tamias @invokeParams)
+        return $this
+    }
+
+    $client | Add-Member -MemberType ScriptMethod -Name 'AddKey' -Value {
+        param(
+            # Omitted = prompted for twice
+            [Parameter(Mandatory = $false)][System.Security.SecureString]$NewPassword,
+            [Parameter(Mandatory = $false)][string]$Label
+        )
+
+        $invokeParams = @{
+            Action = 'key-add'
+        }
+        if ($null -ne $NewPassword) { $invokeParams['NewPassword'] = $NewPassword }
+        if (-not [string]::IsNullOrWhiteSpace($Label)) { $invokeParams['KeyLabel'] = $Label }
+        if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
+        Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
+
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'AddKey'
+        return $this
+    }
+
+    $client | Add-Member -MemberType ScriptMethod -Name 'RemoveKey' -Value {
+        param([Parameter(Mandatory = $true)][string]$KeyId)
+
+        $invokeParams = @{
+            Action = 'key-remove'
+            KeyId  = $KeyId
+        }
+        if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
+        Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
+        if ($this.State.Force) { $invokeParams['Force'] = $true }
+
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction Continue
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'RemoveKey'
         return $this
     }
 
@@ -556,5 +626,30 @@ function Set-TamiasFluentTarget {
     $Parameters['Repository'] = $State.Repository
     if (-not [string]::IsNullOrWhiteSpace($State.PasswordFile)) {
         $Parameters['PasswordFile'] = $State.PasswordFile
+    }
+}
+
+<#
+    .SYNOPSIS
+    Adds -Hostname to a fluent step's Invoke-Tamias parameters when FromHost() was called.
+
+    .PARAMETER State
+    The fluent client's State.
+
+    .PARAMETER Parameters
+    The step's Invoke-Tamias parameters, changed in place.
+#>
+function Set-TamiasFluentHost {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [psobject]$State,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable]$Parameters
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($State.Hostname)) {
+        $Parameters['Hostname'] = $State.Hostname
     }
 }

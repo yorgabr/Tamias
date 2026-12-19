@@ -9,14 +9,16 @@
 
         (New-Tamias).WithRepository('D:\Repo').WithPasswordFile().Backup(@('C:\Data')).Verify()
 
-    The object remembers its settings (repository, credential, force, timeout, retention, job)
+    The object remembers its settings (repository, credential, force, timeout, retention, job,
+    host)
     and passes them to Invoke-Tamias for every step, so the chain reads like a recipe instead of
     repeating the same parameters on every command.
 
     Methods:
       Settings   .WithRepository, .WithPassword, .WithPasswordFile, .WithForce, .WithTimeout,
-                 .WithRetention, .WithJob
+                 .WithRetention, .WithJob, .FromHost
       Credential .SaveCredential, .TestCredential, .RotateCredential, .RemoveCredential
+      Keys       .Keys, .AddKey, .RemoveKey
       Repository .Init, .Backup, .Verify, .Restore, .GfsPrune, .Snapshots, .Ls, .TestRestore
       Scheduling .Schedule, .Unschedule, .Schedules
       Result     .Result - the output of the last step
@@ -41,6 +43,9 @@
 
     .EXAMPLE
     (New-Tamias -Repository 'D:\BackupRepo').WithPasswordFile().WithRetention(7, 4, 12, 2).WithTimeout(14400).Schedule(@('C:\Docs'), '21:00', 'Nightly', $null, $null, $true).Result()
+
+    .EXAMPLE
+    (New-Tamias -Repository '\\nas\backup\repo').WithPassword($securePass).FromHost('OLD-PC').WithForce().Restore('D:\Restored').Result()
 
     .OUTPUTS
     [PSCustomObject] Fluent Tamias builder instance (Tamias.FluentClient).

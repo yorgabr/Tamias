@@ -39,9 +39,11 @@ tamias schedule -Repository "D:\Backups\Repo" -Source "$env:USERPROFILE\Document
 - [Quickstart](#quickstart)
 - [User Guide](#user-guide)
   - [Credentials](#credentials)
+  - [Repository Keys and a Recovery Password](#repository-keys-and-a-recovery-password)
   - [Backing Up](#backing-up)
   - [Browsing Snapshots](#browsing-snapshots)
   - [Restoring](#restoring)
+  - [Restoring on Another Computer](#restoring-on-another-computer)
   - [Applying a Retention Policy](#applying-a-retention-policy)
   - [Verifying Integrity and Proving Restores](#verifying-integrity-and-proving-restores)
   - [Scheduling Unattended Backups](#scheduling-unattended-backups)
@@ -76,6 +78,8 @@ Tamias is the steward that takes care of those chores. It follows a few principl
 **Retention (GFS).** Keeping every snapshot forever wastes space; keeping only the newest loses history. *Grandfather-Father-Son* keeps the newest snapshot of each of the last N days, weeks, months and years. With the defaults (7 daily, 4 weekly, 12 monthly, 1 yearly) you can go back to any of the last seven days, any week of the last month, any month of the last year - and the space used stays bounded.
 
 **Credential file.** The repository password, saved with `tamias cred-save` and encrypted with DPAPI, the Windows Data Protection API. Only your Windows user on this computer can decrypt it, without any extra key to manage - and a copy of the file is useless anywhere else.
+
+**Repository key.** Restic accepts several passwords for one repository; each is stored in the repository as a *key*. All keys open the same data. A second key whose password you keep away from this computer is what lets you restore when this computer - and with it the credential file - is gone.
 
 **Job.** A scheduled backup registered with `tamias schedule`: a Task Scheduler task called `Tamias - <JobName>` that runs a small script Tamias generates. Once a job exists, its name is enough to back up, browse, restore or test it.
 
@@ -192,6 +196,32 @@ tamias snapshots -Repository "D:\Backups\Other" -Password $securePass
 
 Whatever is interrupted, one of the two files on disk matches the repository, and the error message says which file is where. If the process is killed outright, the short-lived plain-text file can survive; the next `cred-rotate` deletes such leftovers once they are more than two hours old, with a warning. New passwords cannot start or end with whitespace, because restic trims it when reading the new password and the two would no longer match.
 
+**The credential file is not a backup of the password.** It protects the password on this computer, and dies with it. Without the password the repository cannot be read by anyone - restic has no way around it, by design. Keep the password itself somewhere else too, or, better, add a recovery key (next section).
+
+### Repository Keys and a Recovery Password
+
+A restic repository is not locked by one password but by *keys*: each key is a small file in the repository that holds the repository's master key, encrypted with one password. Every key opens the same data, and removing a key only stops *its* password from working. So you can give a repository a second, **recovery** password, kept away from this computer:
+
+```powershell
+# Add a key; you type its password twice, because a typo here is found only when it is too late
+tamias key-add -Repository "\\nas\backup\repo" -KeyLabel recovery
+
+# Tamias.RepositoryKey objects: Id, Current, UserName, HostName, Created (plus FullId)
+tamias key-list -Repository "\\nas\backup\repo"
+
+# Remove a key you no longer trust (asks first); its password stops opening the repository
+tamias key-remove -Repository "\\nas\backup\repo" -KeyId 5c657874
+```
+
+Keep the recovery password in a password manager or on paper in a safe place - not in a file next to the backups. Day to day nothing changes: the credential file keeps opening the repository with the original key. If the recovery password leaks, `key-remove` revokes it without touching the everyday password; `cred-rotate` changes only the everyday key and leaves the recovery key alone.
+
+Some rules that keep this safe:
+
+- `key-add` refuses a password equal to the one in use (it would protect against nothing), and, like `cred-rotate`, passwords that start or end with whitespace. Restic reads the new password from a short-lived file readable only by you, deleted right afterwards.
+- `-KeyLabel` records a name in the key (restic's "user" field), so `key-list` shows which key is which; without it, restic records your Windows user name.
+- `key-remove` takes the `Id` from `key-list` (four or more characters of it) and refuses a prefix that matches more than one key. It also refuses the key marked `Current`: that is the key the password in use opens. To remove it, run `key-remove` with another key's password.
+- With `-JobName`, the key actions use the job's repository and credential file.
+
 ### Backing Up
 
 ```powershell
@@ -220,7 +250,7 @@ tamias snapshots -Repository "D:\Backups\Repo"
 tamias ls -Repository "D:\Backups\Repo" -SnapshotId "latest" -Path "C:\Users\Public"
 ```
 
-Without `-Path`, `ls` lists the whole snapshot; with `-Path`, only that folder, or everything below it with `-Recurse`. Paths are shown in their Windows form, so finding what to restore is ordinary pipeline work:
+Without `-Path`, `ls` lists the whole snapshot; with `-Path`, only that folder, or everything below it with `-Recurse`. When several computers back up into the same repository, `-Hostname` keeps the snapshots of one of them (see [Restoring on Another Computer](#restoring-on-another-computer)). Paths are shown in their Windows form, so finding what to restore is ordinary pipeline work:
 
 ```powershell
 # Snapshots from the last week
@@ -257,6 +287,34 @@ tamias restore -Repository "D:\Backups\Repo" -Target "C:\RestoredFiles" -Include
 ```
 
 If such a filter matches nothing, `-Include` arrives empty and Tamias refuses to restore, instead of quietly restoring the whole snapshot.
+
+### Restoring on Another Computer
+
+A repository belongs to no computer: whoever can reach it and knows a password can restore from it. That is what makes it a backup. On a new or borrowed computer, four things differ from the one that made the backups:
+
+1. **Reach the repository.** A network share or an external disk works; a repository on the old computer's internal disk travels only with that disk.
+2. **Bring the password, not the credential file.** The DPAPI file cannot be decrypted on another computer. Type the password - the everyday one or a [recovery key](#repository-keys-and-a-recovery-password)'s - and either save it for this computer with `tamias cred-save`, or pass it just for the session with `-Password (Read-Host -AsSecureString)`.
+3. **Name the old computer, not a job.** The old computer's scheduled job does not exist here, so `-JobName` cannot pick the snapshot. `-Hostname` does: `snapshots` lists only that computer's snapshots, and `ls`, `restore` and `restore-test` use the newest snapshot taken there - restic's own `latest` would be the newest snapshot of *any* computer in the repository.
+4. **Restore into a new folder.** Files come back under `-Target` with their full original path. Without administrator rights, their original owners and NTFS permissions may not all come back; the content does.
+
+```powershell
+$pass = Read-Host -AsSecureString -Prompt 'Repository password'
+
+# Which computers have snapshots here? (the Hostname column)
+tamias snapshots -Repository "\\nas\backup\repo" -Password $pass
+
+# The old computer's snapshots, newest first; then look inside the newest one
+tamias snapshots -Repository "\\nas\backup\repo" -Password $pass -Hostname OLD-PC
+tamias ls -Repository "\\nas\backup\repo" -Password $pass -Hostname OLD-PC -Path "C:\Users\Public\Documents"
+
+# Restore its documents from the newest snapshot
+tamias restore -Repository "\\nas\backup\repo" -Password $pass -Hostname OLD-PC -Target "D:\Restored" `
+  -Include "C:\Users\Public\Documents"
+```
+
+Host names are compared ignoring case, and a name that matches nothing gets an answer listing the computers that *are* in the repository. `-Hostname` picks the snapshot itself, so it is not combined with `-SnapshotId` (an ID already names one computer's snapshot) or `-JobName` (which means this computer). If the old computer ran several jobs, its newest snapshot is that of whichever job ran last: list them with `snapshots -Hostname` and pass the `Id` you want with `-SnapshotId`.
+
+Rehearse this once, while the old computer still works: restore a few files on another computer with only the password - or only the recovery password. `restore-test` proves that the data comes back, but it runs where the credential file is, so it cannot prove that *you* can get in without it.
 
 ### Applying a Retention Policy
 
@@ -362,7 +420,7 @@ With `-JobName`, the repository and credential file come from the job's script (
 
 ## How Tamias Behaves
 
-**Confirmation.** `restore`, `gfs-prune`, `cred-rotate`, overwriting or removing a credential file, and replacing or removing a job ask before they act. `-WhatIf` shows what would happen without changing anything; `-Force` skips the question and is meant for reviewed, unattended scripts.
+**Confirmation.** `restore`, `gfs-prune`, `cred-rotate`, `key-remove`, overwriting or removing a credential file, and replacing or removing a job ask before they act. `-WhatIf` shows what would happen without changing anything; `-Force` skips the question and is meant for reviewed, unattended scripts.
 
 **Passwords.** Restic receives the repository password through the environment of its own process, never as a command-line argument - those are visible to every user in Task Manager.
 
@@ -374,7 +432,7 @@ With `-JobName`, the repository and credential file come from the job's script (
 
 **Which restic.** A `restic.exe` on `PATH` is always preferred and used as is (keep it at 0.16 or later). Otherwise Tamias downloads the pinned version (currently 0.19.1) into `%LOCALAPPDATA%\Tamias\bin\<version>` and checks the archive against its pinned SHA256 checksum before extracting anything. Each pinned version gets its own folder, so upgrading Tamias also upgrades the restic it downloaded; binaries of older pins are removed afterwards.
 
-**Results.** `snapshots`, `ls`, `schedules` and `restore-test` return objects (`Tamias.Snapshot`, `Tamias.SnapshotEntry`, `Tamias.ScheduledJob`, `Tamias.RestoreTest`); the other repository actions return restic's result (`ExitCode`, `StdOut`, `StdErr`). A failure is reported through the error stream (`Write-Error`), so `-ErrorAction` and `try`/`catch` work as usual, and the result is still returned for inspection.
+**Results.** `snapshots`, `ls`, `key-list`, `key-add`, `schedules` and `restore-test` return objects (`Tamias.Snapshot`, `Tamias.SnapshotEntry`, `Tamias.RepositoryKey`, `Tamias.ScheduledJob`, `Tamias.RestoreTest`); the other repository actions return restic's result (`ExitCode`, `StdOut`, `StdErr`). A failure is reported through the error stream (`Write-Error`), so `-ErrorAction` and `try`/`catch` work as usual, and the result is still returned for inspection.
 
 **Tab completion.** Actions (`tamias sch<Tab>`), parameters and `-DaysOfWeek` values complete from the command's own definition, so they never fall out of date; `-JobName` completes with your scheduled Tamias jobs. This works for both `Invoke-Tamias` and the `tamias` alias.
 
@@ -393,25 +451,30 @@ $tamias.WithRetention(7, 4, 12, 2).WithTimeout(14400).Schedule(@('C:\Data'), '21
 # Restore the newest snapshot of a job, and prove a job's backups restore
 (New-Tamias).WithJob('Nightly').WithForce().Restore('D:\Restored').Result()
 (New-Tamias).WithJob('Nightly').TestRestore().Result()
+
+# On a replacement computer: restore the old computer's newest snapshot
+(New-Tamias).WithRepository('\\nas\backup\repo').WithPassword($pass).FromHost('OLD-PC').WithForce().Restore('D:\Restored').Result()
 ```
 
 Every step **fails fast**: a failed, cancelled or invalid step throws, and the rest of the chain does not run - a backup never runs after a failed `TestCredential()`, and a prune never runs after a failed backup. An incomplete backup is not a failure, so the chain goes on.
 
 | Group | Methods |
 | --- | --- |
-| Settings | `WithRepository($path)`, `WithPassword($secureString)`, `WithPasswordFile($path)` (no argument: the default credential file), `WithForce()`, `WithTimeout($seconds)`, `WithRetention($daily, $weekly, $monthly, $yearly)`, `WithJob($jobName)` |
+| Settings | `WithRepository($path)`, `WithPassword($secureString)`, `WithPasswordFile($path)` (no argument: the default credential file), `WithForce()`, `WithTimeout($seconds)`, `WithRetention($daily, $weekly, $monthly, $yearly)`, `WithJob($jobName)`, `FromHost($hostname)` |
 | Credentials | `SaveCredential()`, `TestCredential()`, `RotateCredential()`, `RemoveCredential()` |
+| Keys | `Keys()`, `AddKey($newPassword, $label)` (no password: prompted for twice), `RemoveKey($keyId)` |
 | Repository | `Init()`, `Backup($sources, $exclude)`, `Verify()`, `Restore($target, $snapshotId, $include, $exclude)`, `GfsPrune()`, `Snapshots()`, `Ls($snapshotId, $path, $recurse)`, `TestRestore($sampleSize, $snapshotId)` |
 | Scheduling | `Schedule($sources, $at, $jobName, $daysOfWeek, $exclude, $pruneAfterBackup)`, `Unschedule($jobName)`, `Schedules()` |
 | Result | `Result()` - the output of the last step |
 
 Arguments after the first are optional. Some details worth knowing:
 
-- Destructive steps (`Restore`, `GfsPrune`, `RotateCredential`, `RemoveCredential`, `SaveCredential` over an existing file, `Unschedule`, `Schedule` over an existing job) ask for confirmation like the CLI. `WithForce()` skips it, which unattended scripts need.
+- Destructive steps (`Restore`, `GfsPrune`, `RotateCredential`, `RemoveCredential`, `RemoveKey`, `SaveCredential` over an existing file, `Unschedule`, `Schedule` over an existing job) ask for confirmation like the CLI. `WithForce()` skips it, which unattended scripts need.
 - `WithTimeout()` limits every later restic run like `-TimeoutSeconds` (0 = no limit). `WithRetention()` sets the policy `GfsPrune()` and `Schedule()` use; `GfsPrune()` arguments still override it.
-- `WithJob()` points `Backup()`, `Verify()`, `Restore()`, `GfsPrune()`, `Snapshots()`, `Ls()` and `TestRestore()` at a scheduled job, like `-JobName`: `Backup()` then needs no sources, and `Restore()` uses the job's newest snapshot. `Init()`, the credential steps and `Schedule()` keep using `WithRepository()` and `WithPasswordFile()`.
+- `WithJob()` points `Backup()`, `Verify()`, `Restore()`, `GfsPrune()`, `Snapshots()`, `Ls()` and `TestRestore()` (and the key steps) at a scheduled job, like `-JobName`: `Backup()` then needs no sources, and `Restore()` uses the job's newest snapshot. `Init()`, the credential steps and `Schedule()` keep using `WithRepository()` and `WithPasswordFile()`.
+- `FromHost()` makes `Snapshots()`, `Ls()`, `Restore()` and `TestRestore()` use another computer's snapshots, like `-Hostname`.
 - `Schedule()` needs `WithPasswordFile()`: an in-memory password cannot be used by a scheduled job.
-- `Snapshots()` and `Ls()` store the listed objects; an empty result is not an error.
+- `Snapshots()`, `Ls()` and `Keys()` store the listed objects; an empty result is not an error.
 - A failed step ends with the chain's own exception, including restic's error output - also when your script runs with `$ErrorActionPreference = 'Stop'`.
 
 ## Command Reference
@@ -424,14 +487,17 @@ Run `tamias -Help` for the full parameter documentation, and `tamias -Version` f
 | `cred-test` | Checks that a credential file exists and decrypts | `-PasswordFile` |
 | `cred-rotate` | Changes the repository password and the saved credential together | `-Repository`, `-PasswordFile`, `-NewPassword` |
 | `cred-remove` | Deletes a credential file | `-PasswordFile`, `-Force` |
+| `key-list` | Lists the repository's keys (passwords) as objects | `-Repository` or `-JobName` |
+| `key-add` | Adds a key with another password, e.g. for recovery | `-NewPassword`, `-KeyLabel` |
+| `key-remove` | Removes a key, so its password no longer works | `-KeyId`, `-Force` |
 | `init` | Creates a repository | `-Repository` |
 | `backup` | Saves a new snapshot | `-Repository` or `-JobName`, `-Source`, `-Exclude` |
-| `snapshots` | Lists snapshots as objects | `-Repository` or `-JobName` |
-| `ls` | Lists a snapshot's files as objects | `-SnapshotId`, `-Path`, `-Recurse` |
-| `restore` | Restores a snapshot, or part of it | `-Target`, `-SnapshotId`, `-Include`, `-Exclude` |
+| `snapshots` | Lists snapshots as objects | `-Repository` or `-JobName`, `-Hostname` |
+| `ls` | Lists a snapshot's files as objects | `-SnapshotId` or `-Hostname`, `-Path`, `-Recurse` |
+| `restore` | Restores a snapshot, or part of it | `-Target`, `-SnapshotId` or `-Hostname`, `-Include`, `-Exclude` |
 | `gfs-prune` | Applies the GFS retention policy | `-KeepDaily`, `-KeepWeekly`, `-KeepMonthly`, `-KeepYearly` |
 | `verify` | Checks repository structure and one tenth of the data | `-Repository` or `-JobName` |
-| `restore-test` | Restores and verifies a random sample of files | `-SampleSize`, `-SnapshotId` |
+| `restore-test` | Restores and verifies a random sample of files | `-SampleSize`, `-SnapshotId` or `-Hostname` |
 | `schedule` | Registers or replaces a scheduled job | `-JobName`, `-Source`, `-At`, `-DaysOfWeek`, `-RestoreTest`, `-PruneAfterBackup` |
 | `schedules` | Lists Tamias jobs and their last results | |
 | `unschedule` | Removes a job and its script (keeps the logs) | `-JobName` |

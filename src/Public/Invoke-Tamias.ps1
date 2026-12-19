@@ -31,6 +31,10 @@ function Get-TamiasVersion {
       Credentials   cred-save, cred-test, cred-rotate, cred-remove
                     Store the repository password encrypted with Windows DPAPI (readable
                     only by you, on this computer), check it, change it, delete it.
+      Keys          key-list, key-add, key-remove
+                    Manage the repository's passwords themselves: restic accepts several,
+                    so a second "recovery" password, kept away from this computer, can
+                    open the repository if this computer and its credential file are lost.
       Repository    init, backup, verify, restore, gfs-prune, snapshots, ls, restore-test
                     Run restic on a repository: create it, back up, check its integrity,
                     restore, apply the retention policy, list snapshots and their files, and
@@ -40,18 +44,19 @@ function Get-TamiasVersion {
                     user, without administrator rights.
 
     The password never appears on a command line: restic receives it through its process
-    environment only. Destructive actions (restore, gfs-prune, cred-rotate, overwriting or
-    removing a credential, replacing or removing a job) ask for confirmation unless -Force is
-    given, and all of them support -WhatIf.
+    environment only. Destructive actions (restore, gfs-prune, cred-rotate, key-remove,
+    overwriting or removing a credential, replacing or removing a job) ask for confirmation
+    unless -Force is given, and all of them support -WhatIf.
 
     .PARAMETER Action
     The operational command: init, backup, verify, restore, gfs-prune, snapshots, ls,
-    cred-save, cred-test, cred-rotate, cred-remove, schedule, unschedule, schedules,
-    restore-test. 'restore-test' restores a random sample of a snapshot's files to a scratch
-    folder, verifies them and deletes them again, returning a Tamias.RestoreTest object.
-    'snapshots' returns Tamias.Snapshot objects, 'ls' returns Tamias.SnapshotEntry objects and
-    'schedules' returns Tamias.ScheduledJob objects; the other repository actions return the
-    restic result (ExitCode, StdOut, StdErr).
+    cred-save, cred-test, cred-rotate, cred-remove, key-list, key-add, key-remove, schedule,
+    unschedule, schedules, restore-test. 'restore-test' restores a random sample of a
+    snapshot's files to a scratch folder, verifies them and deletes them again, returning a
+    Tamias.RestoreTest object. 'snapshots' returns Tamias.Snapshot objects, 'ls' returns
+    Tamias.SnapshotEntry objects, 'key-list' and 'key-add' return Tamias.RepositoryKey objects
+    and 'schedules' returns Tamias.ScheduledJob objects; the other repository actions return
+    the restic result (ExitCode, StdOut, StdErr).
 
     .PARAMETER Repository
     Target directory path or remote URL for the Restic repository. Required for all repository
@@ -61,7 +66,9 @@ function Get-TamiasVersion {
     Encryption secret for unlocking the repository or saving a DPAPI credential file, as a SecureString.
 
     .PARAMETER NewPassword
-    New encryption secret as a SecureString when rotating credentials with cred-rotate.
+    New encryption secret as a SecureString: the new password for cred-rotate, or the password
+    of the additional key for key-add. When omitted, cred-rotate prompts once and key-add
+    prompts twice (a recovery password is usually written down, so a typo must be caught now).
 
     .PARAMETER PasswordFile
     Path to a DPAPI-encrypted credential file (.cred.xml). Defaults to
@@ -97,6 +104,21 @@ function Get-TamiasVersion {
     .PARAMETER SnapshotId
     Target snapshot identifier for restore routines (defaults to 'latest').
 
+    .PARAMETER Hostname
+    Work with the snapshots of one computer (snapshots, ls, restore, restore-test): snapshots
+    lists only that computer's snapshots, and ls, restore and restore-test use the newest
+    snapshot taken there instead of restic's 'latest' of the whole repository. Meant for
+    restoring on another computer, where -JobName is not available. Not combined with
+    -SnapshotId or -JobName, which already pick the snapshot.
+
+    .PARAMETER KeyId
+    The key to remove with key-remove: its Id from key-list (at least 4 characters of it).
+
+    .PARAMETER KeyLabel
+    A user name recorded in the new key by key-add (e.g. 'recovery'), so key-list shows which
+    key is which. Letters, digits, '.', '_', '@' and '-'. By default restic records the
+    current Windows user name.
+
     .PARAMETER KeepDaily
     Number of daily snapshots to retain in GFS cycle. GFS ("grandfather-father-son") keeps the
     newest snapshot of each of the last N days, weeks, months and years, so recent history is
@@ -114,8 +136,9 @@ function Get-TamiasVersion {
     .PARAMETER JobName
     Name of a scheduled backup job; defaults to 'Backup' for schedule and unschedule. Letters,
     digits, '_', '-' and inner spaces. The Task Scheduler task is called 'Tamias - <JobName>'.
-    With backup, verify, restore, snapshots, ls and gfs-prune it reads the repository and
-    credential file from that job (so -Repository and -PasswordFile are refused), and:
+    With backup, verify, restore, snapshots, ls, gfs-prune, restore-test and the key-* actions
+    it reads the repository and credential file from that job (so -Repository and
+    -PasswordFile are refused), and:
     backup uses the job's sources, excludes and timeout unless given; gfs-prune uses the job's
     retention unless given; snapshots lists only the job's snapshots taken on this computer;
     restore and ls without -SnapshotId use the newest of those, not restic's 'latest' of the
@@ -176,6 +199,12 @@ function Get-TamiasVersion {
 
     .EXAMPLE
     tamias restore -JobName Nightly -Target "D:\Restored" -Include "C:\Users\Public\Documents\report.docx"
+
+    .EXAMPLE
+    tamias restore -Repository "\\nas\backup\repo" -Hostname OLD-PC -Target "D:\Restored"
+
+    .EXAMPLE
+    tamias key-add -Repository "D:\BackupRepo" -KeyLabel recovery
 #>
 function Invoke-Tamias {
     # SupportsShouldProcess adds -WhatIf and -Confirm. ConfirmImpact 'High' means that, with
@@ -186,7 +215,7 @@ function Invoke-Tamias {
     [Alias('tamias')]
     param(
         [Parameter(Position = 0, Mandatory = $true, ParameterSetName = 'ActionSet')]
-        [ValidateSet('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'ls', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove', 'schedule', 'unschedule', 'schedules', 'restore-test')]
+        [ValidateSet('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'ls', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove', 'key-list', 'key-add', 'key-remove', 'schedule', 'unschedule', 'schedules', 'restore-test')]
         [string]$Action,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
@@ -221,6 +250,20 @@ function Invoke-Tamias {
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [string]$SnapshotId = 'latest',
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [ValidateNotNullOrEmpty()]
+        [string]$Hostname,
+
+        # Hex only: a key id is a SHA-256 in hex, and 4 characters is the shortest prefix
+        # restic itself accepts
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [ValidatePattern('^[0-9A-Fa-f]{4,64}$')]
+        [string]$KeyId,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [ValidatePattern('^[A-Za-z0-9._@-]{1,64}$')]
+        [string]$KeyLabel,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [int]$KeepDaily = 7,
@@ -266,7 +309,11 @@ function Invoke-Tamias {
         [Parameter(Mandatory = $true, ParameterSetName = 'VersionSet')]
         [switch]$Version,
 
+        # Alias 'h': PowerShell accepts any unique prefix of a parameter name, and '-h' stopped
+        # being unique when -Hostname arrived. An exact alias wins over prefix matching, so
+        # 'tamias -h' keeps meaning -Help.
         [Parameter(Mandatory = $true, ParameterSetName = 'HelpSet')]
+        [Alias('h')]
         [switch]$Help
     )
 
@@ -289,7 +336,7 @@ function Invoke-Tamias {
     }
     # $PSBoundParameters holds only what the caller actually passed, so a parameter with a
     # default value (like -JobName 'Backup') counts only when it was given explicitly
-    $jobNameActions = @('schedule', 'unschedule', 'backup', 'verify', 'restore', 'snapshots', 'ls', 'gfs-prune', 'restore-test')
+    $jobNameActions = @('schedule', 'unschedule', 'backup', 'verify', 'restore', 'snapshots', 'ls', 'gfs-prune', 'restore-test', 'key-list', 'key-add', 'key-remove')
     if ($PSBoundParameters.ContainsKey('JobName') -and $Action -notin $jobNameActions) {
         throw "Parameter -JobName is only supported for the $($jobNameActions -join ', ') actions (got '$Action')."
     }
@@ -303,6 +350,28 @@ function Invoke-Tamias {
     }
     if (($Path -or $Recurse) -and $Action -ne 'ls') {
         throw "Parameters -Path and -Recurse are only supported for the ls action (got '$Action')."
+    }
+    if ($PSBoundParameters.ContainsKey('Hostname')) {
+        if ($Action -notin @('snapshots', 'ls', 'restore', 'restore-test')) {
+            throw "Parameter -Hostname is only supported for the snapshots, ls, restore and restore-test actions (got '$Action')."
+        }
+        # Each of these already decides which snapshot is meant; two answers to one question
+        # would leave the user guessing which one won
+        if ($PSBoundParameters.ContainsKey('SnapshotId')) {
+            throw '-Hostname picks the newest snapshot of that computer; do not combine it with -SnapshotId, which already names one snapshot.'
+        }
+        if ($PSBoundParameters.ContainsKey('JobName')) {
+            throw '-Hostname and -JobName both choose whose snapshots to use; give only one (-JobName means this computer).'
+        }
+    }
+    if ($PSBoundParameters.ContainsKey('KeyId') -and $Action -ne 'key-remove') {
+        throw "Parameter -KeyId is only supported for the key-remove action (got '$Action')."
+    }
+    if ($PSBoundParameters.ContainsKey('KeyLabel') -and $Action -ne 'key-add') {
+        throw "Parameter -KeyLabel is only supported for the key-add action (got '$Action')."
+    }
+    if ($PSBoundParameters.ContainsKey('NewPassword') -and $Action -notin @('cred-rotate', 'key-add')) {
+        throw "Parameter -NewPassword is only supported for the cred-rotate and key-add actions (got '$Action')."
     }
     # An explicitly passed but empty -Include (e.g. a pipeline filter that matched nothing) would
     # otherwise fall through to "no filter" and restore the WHOLE snapshot
@@ -549,19 +618,9 @@ function Invoke-Tamias {
             Read-Host -AsSecureString -Prompt 'Enter new repository password to rotate and encrypt with Windows DPAPI'
         }
 
-        if ($nextSecure.Length -le 0) {
-            throw 'New password cannot be empty.'
-        }
-
-        # restic applies strings.TrimSpace to the content of --new-password-file; a password with
-        # leading/trailing whitespace would make the repository key differ from the saved credential
-        $nextPlainCheck = ConvertFrom-SecureStringToPlain -SecureValue $nextSecure
-        $hasEdgeWhitespace = ($nextPlainCheck -ne $nextPlainCheck.Trim())
-        # Drop the plain-text copy as soon as it has been checked
-        $nextPlainCheck = $null
-        if ($hasEdgeWhitespace) {
-            throw 'New password cannot start or end with whitespace: restic trims it when reading the new password, so the repository key and the saved credential would no longer match.'
-        }
+        # Empty, or with leading/trailing whitespace that restic would trim away: either way
+        # the repository key would differ from the saved credential
+        Assert-TamiasNewPassword -SecureValue $nextSecure
 
         if (-not ($Force -or $PSCmdlet.ShouldProcess("$Repository / $effectiveCredPath", 'Rotate Restic repository key and overwrite DPAPI credential file'))) {
             Write-Host '[Tamias] Credential rotation cancelled.' -ForegroundColor Yellow
@@ -677,6 +736,12 @@ function Invoke-Tamias {
         $SnapshotId = Resolve-TamiasJobSnapshotId -Definition $jobDefinition -Environment $envMap -TimeoutSeconds $TimeoutSeconds
     }
 
+    # The same idea for another computer's backups (validated above: no -SnapshotId, no -JobName)
+    if ($PSBoundParameters.ContainsKey('Hostname') -and $Action -in @('restore', 'ls', 'restore-test')) {
+        if ($Action -eq 'restore' -and -not $Target) { throw 'Parameter -Target is required for restore operations.' }
+        $SnapshotId = Resolve-TamiasHostSnapshotId -Hostname $Hostname -Environment $envMap -TimeoutSeconds $TimeoutSeconds
+    }
+
     $result = $null
 
     switch ($Action) {
@@ -773,6 +838,101 @@ function Invoke-Tamias {
             }
             $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds -CaptureOnly
         }
+        'key-list' {
+            $result = Invoke-ResticProcess -Arguments @('key', 'list', '--json') -Environment $envMap -TimeoutSeconds $TimeoutSeconds -CaptureOnly
+        }
+        'key-add' {
+            # Adding a key destroys nothing, so - like a new schedule - it asks only under -WhatIf;
+            # checked first so that -WhatIf does not ask for a password it will not use
+            if ($WhatIfPreference -and -not $PSCmdlet.ShouldProcess($Repository, 'Add a repository key (an additional password)')) {
+                return
+            }
+
+            $newSecure = if ($NewPassword) {
+                $NewPassword
+            } else {
+                Read-TamiasNewPassword -Prompt 'Enter the password for the new repository key' -Twice
+            }
+            Assert-TamiasNewPassword -SecureValue $newSecure
+            # restic would accept it, but a second key with the same password protects against
+            # nothing: losing one means losing both
+            if ($resolvedSecurePassword -and (Test-TamiasSecureStringEqual -First $newSecure -Second $resolvedSecurePassword)) {
+                throw "The new key's password is the same as the current one; an additional key is only useful with a different password."
+            }
+
+            # Listing first also proves the current password opens the repository, before any
+            # plain-text file is written. The new key is then the one not in this list.
+            $keysBefore = @(Get-TamiasRepositoryKey -Environment $envMap -TimeoutSeconds $TimeoutSeconds)
+
+            # Like cred-rotate: restic takes the new password only from a file, created
+            # owner-only in the user's private Tamias folder and always deleted afterwards
+            $secretDirectory = Split-Path -Parent (Get-DefaultTamiasCredentialPath)
+            $removedLeftovers = Remove-StaleTamiasSecretTempFile -Directory $secretDirectory
+            if ($removedLeftovers -gt 0) {
+                Write-Warning "[Tamias] Removed $removedLeftovers leftover plain-text password file(s) from an interrupted run in '$secretDirectory'."
+            }
+            $newPasswordFile = $null
+            try {
+                $newPasswordFile = New-TamiasSecretTempFile -SecureValue $newSecure -Directory $secretDirectory
+                $cliArgs = @('key', 'add', '--new-password-file', $newPasswordFile)
+                if ($KeyLabel) {
+                    $cliArgs += @('--user', $KeyLabel)
+                }
+                Write-Host "[Tamias] Adding a repository key at '$Repository'..." -ForegroundColor Cyan
+                $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds
+            }
+            finally {
+                if ($newPasswordFile -and (Test-Path -LiteralPath $newPasswordFile)) {
+                    Remove-Item -LiteralPath $newPasswordFile -Force
+                }
+            }
+
+            if ($result.ExitCode -eq 0) {
+                $beforeIds = @($keysBefore | ForEach-Object { $_.FullId })
+                $newKey = $null
+                try {
+                    $newKey = @(Get-TamiasRepositoryKey -Environment $envMap -TimeoutSeconds $TimeoutSeconds) |
+                        Where-Object { $beforeIds -notcontains $_.FullId } | Select-Object -First 1
+                }
+                catch {
+                    # The key WAS added; only the follow-up listing failed
+                    Write-Warning "[Tamias] The key was added, but listing the keys afterwards failed: $($_.Exception.Message)"
+                }
+                Write-Host '[Tamias] Repository key added. Keep its password away from this computer (a password manager, or paper in a safe place): it is what opens the repository if this computer is lost.' -ForegroundColor Green
+                if ($newKey) {
+                    return $newKey
+                }
+            }
+        }
+        'key-remove' {
+            if (-not $KeyId) { throw "Parameter -KeyId is required for key-remove (the Id shown by 'tamias key-list')." }
+
+            # Checked here rather than left to restic, for clear messages - and so that a prefix
+            # can never silently match a different key than the one the user looked at
+            $keys = @(Get-TamiasRepositoryKey -Environment $envMap -TimeoutSeconds $TimeoutSeconds)
+            $keyMatches = @($keys | Where-Object { $_.FullId.StartsWith($KeyId, [System.StringComparison]::OrdinalIgnoreCase) })
+            if ($keyMatches.Count -eq 0) {
+                throw "Repository '$Repository' has no key '$KeyId'. Its keys: $(@($keys | ForEach-Object { $_.Id }) -join ', ')."
+            }
+            if ($keyMatches.Count -gt 1) {
+                throw "Key id '$KeyId' matches $($keyMatches.Count) keys ($(@($keyMatches | ForEach-Object { $_.FullId }) -join ', ')); give more characters."
+            }
+            $keyToRemove = $keyMatches[0]
+            # restic refuses this too, but the reason deserves a sentence: it is the key the
+            # password of THIS run opened
+            if ($keyToRemove.Current) {
+                throw "Key $($keyToRemove.Id) is the one the password in use opens, so it cannot be removed with that password. To remove it, run key-remove with another key's password (-Password)."
+            }
+
+            $keyDescription = "key $($keyToRemove.Id) ($($keyToRemove.UserName)@$($keyToRemove.HostName), created $($keyToRemove.Created))"
+            if (-not ($Force -or $PSCmdlet.ShouldProcess("$Repository, $keyDescription", 'Remove repository key (its password will no longer open the repository)'))) {
+                Write-Host '[Tamias] Key removal cancelled.' -ForegroundColor Yellow
+                return
+            }
+
+            Write-Host "[Tamias] Removing $keyDescription..." -ForegroundColor Cyan
+            $result = Invoke-ResticProcess -Arguments @('key', 'remove', $keyToRemove.FullId) -Environment $envMap -TimeoutSeconds $TimeoutSeconds
+        }
         'restore-test' {
             Write-Host "[Tamias] Test-restoring $SampleSize random file(s) of snapshot '$SnapshotId'..." -ForegroundColor Cyan
             $testResult = Invoke-TamiasRestoreTest -SnapshotId $SnapshotId -Environment $envMap -TimeoutSeconds $TimeoutSeconds -SampleSize $SampleSize
@@ -813,7 +973,7 @@ function Invoke-Tamias {
     # stderr, to inspect
     if ($result.ExitCode -ne 0) {
         Write-Error "[Tamias] Action '$Action' failed with exit code $($result.ExitCode)."
-        if ($Action -in @('snapshots', 'ls')) {
+        if ($Action -in @('snapshots', 'ls', 'key-list')) {
             # These actions return objects; a raw result on failure would mix types in the pipeline
             return
         }
@@ -828,9 +988,18 @@ function Invoke-Tamias {
             if ($jobDefinition) {
                 return (Select-TamiasJobSnapshot -Snapshot $snapshotObjects -Definition $jobDefinition)
             }
+            if ($PSBoundParameters.ContainsKey('Hostname')) {
+                $hostSnapshots = @(Select-TamiasHostSnapshot -Snapshot $snapshotObjects -Hostname $Hostname)
+                # An empty answer is valid, but usually means a misspelled host name: say which exist
+                if (-not $hostSnapshots.Count) {
+                    Write-Warning "[Tamias] No snapshot was taken on computer '$Hostname'. $(Get-TamiasHostHint -Snapshot $snapshotObjects)"
+                }
+                return $hostSnapshots
+            }
             return $snapshotObjects
         }
         'ls' { return (ConvertFrom-ResticLsJson -Text $result.StdOut) }
+        'key-list' { return (ConvertFrom-ResticKeyListJson -Json $result.StdOut) }
     }
 
     return $result
