@@ -33,3 +33,7 @@ $RECYCLE.BIN/
 
 # Notepad++ backup files (if "Enable session snapshot and periodic backup" is on)
 *.bak
+
+# Anything else not good for stagging
+*.patch
+*.log
