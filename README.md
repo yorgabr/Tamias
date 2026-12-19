@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <strong>Enterprise-Grade, Deduplicated GFS Backup &amp; Restore Engine for Windows Restricted Environments</strong>
+  <strong>A fluffy organizer for your Restic nuts.</strong>
 </p>
 
 ## At a glance...
