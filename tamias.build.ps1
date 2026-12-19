@@ -65,6 +65,29 @@ task Stage Clean, Test, {
     Copy-Item -Path (Join-Path -Path $BuildRoot -ChildPath 'src/*') -Destination $outputDir -Recurse -Force
 }
 
+task Package Stage, {
+    # Release archive for GitHub releases and the Scoop bucket: the module files at the root of
+    # the zip (Scoop's psmodule install expects Tamias.psd1 there), plus a .sha256 file that
+    # Scoop's autoupdate reads the hash from
+    $manifest = Import-PowerShellDataFile -Path (Join-Path -Path $BuildRoot -ChildPath 'src/Tamias.psd1')
+    $version = [string]$manifest.ModuleVersion
+    $stagedModulePath = Join-Path -Path $BuildRoot -ChildPath 'output/Tamias'
+    $zipPath = Join-Path -Path $BuildRoot -ChildPath "output/Tamias-$version.zip"
+    Write-Host "[Build] Packaging Tamias $version into $zipPath..." -ForegroundColor Yellow
+
+    if (Test-Path -LiteralPath $zipPath) {
+        Remove-Item -LiteralPath $zipPath -Force
+    }
+    # ZipFile instead of Compress-Archive: Windows PowerShell 5.1's Compress-Archive writes
+    # entry names with backslashes, which other unzip tools may not treat as folders
+    Add-Type -AssemblyName 'System.IO.Compression.FileSystem'
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($stagedModulePath, $zipPath, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+
+    $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    [System.IO.File]::WriteAllText("$zipPath.sha256", "$hash  Tamias-$version.zip`n", (New-Object System.Text.UTF8Encoding($false)))
+    Write-Host "[Build] SHA256 $hash" -ForegroundColor Green
+}
+
 task Install Stage, {
     Write-Host "[Build] Installing Tamias for the current user..." -ForegroundColor Yellow
     # Windows PowerShell 5.1 derives its CurrentUser module path from the Documents folder,

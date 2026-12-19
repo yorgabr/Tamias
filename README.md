@@ -33,7 +33,7 @@ By leveraging **Restic** as its underlying storage driver, Tamias provides encry
 - [Installation Guide](#installation-guide)
   - [Option A: From Source (Recommended)](#option-a-from-source-recommended)
   - [Option B: PowerShell Gallery (Planned)](#option-b-powershell-gallery-planned)
-  - [Option C: Scoop Package Manager (Planned)](#option-c-scoop-package-manager-planned)
+  - [Option C: Scoop Package Manager](#option-c-scoop-package-manager)
   - [Option D: Winget Package Manager (Planned)](#option-d-winget-package-manager-planned)
 - [Credential Management](#credential-management)
 - [CLI Quickstart & Subcommands](#cli-quickstart--subcommands)
@@ -220,14 +220,17 @@ Invoke-Build Install
 Install-Module -Name Tamias -Scope CurrentUser -Force
 ```
 
-### Option C: Scoop Package Manager (Planned)
+### Option C: Scoop Package Manager
 
-> **Planned** - the Scoop bucket does not exist yet; these commands will work once it is published.
+Installs the latest release for the current user, without admin rights, and puts Scoop's module folder on `PSModulePath`:
 
 ```powershell
-scoop bucket add yorgabr https://github.com/yorgabr/Tamias
-scoop install tamias
+scoop bucket add yorgabr https://github.com/yorgabr/scoop-bucket
+scoop install yorgabr/tamias
+scoop install restic   # optional: Tamias prefers a restic.exe on PATH over its own download
 ```
+
+`scoop update tamias` upgrades it; scheduled jobs import Tamias by name, so they use the new version from their next run. Use either Scoop or `Invoke-Build Install`, not both: with two copies on `PSModulePath`, `Import-Module Tamias` loads the highest version.
 
 ### Option D: Winget Package Manager (Planned)
 

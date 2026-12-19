@@ -92,6 +92,14 @@ The version lives in one place, `ModuleVersion` in `src/Tamias.psd1`; `Get-Tamia
 
 `-UpdateManifest` requires a clean working tree (or `-AllowDirty`) and only works on `HEAD`, since the tool never rewrites existing commits. It never overwrites an existing tag and never pushes. Push the tag yourself: `git push origin vX.Y.Z`.
 
+Pushing the tag starts `.github/workflows/release.yml`, which:
+
+1. refuses a tag that does not match `ModuleVersion` (`v` + the version);
+2. runs `Invoke-Build Package` - analysis, all tests, staging, then `output/Tamias-X.Y.Z.zip` (module files at the root) and `output/Tamias-X.Y.Z.zip.sha256`;
+3. creates the GitHub release with both files and notes generated from the commits.
+
+The Scoop bucket ([yorgabr/scoop-bucket](https://github.com/yorgabr/scoop-bucket)) picks the release up on its own: its Excavator workflow runs `checkver`, which reads the newest release, rewrites `bucket/tamias.json` with the new URL and the hash from the `.sha256` file, and commits it. To update it by hand instead, run Scoop's `bin\checkver.ps1 -App tamias -Dir <bucket>\bucket -Update` from `scoop prefix scoop`.
+
 ---
 
 ## Submitting Pull Requests (MR/PR)
