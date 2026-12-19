@@ -212,6 +212,8 @@ Set-Location Tamias
 Invoke-Build Install
 ```
 
+`Invoke-Build Uninstall` removes that module folder again. It keeps your credentials, job scripts and logs under `%LOCALAPPDATA%\Tamias`, leaves any Scoop copy alone, and warns when scheduled Tamias jobs would be left with no Tamias to import.
+
 ### Option B: PowerShell Gallery (Planned)
 
 > **Planned** - Tamias is not published to the PowerShell Gallery yet; this command will work once it is.
@@ -230,7 +232,7 @@ scoop install yorgabr/tamias
 scoop install restic   # optional: Tamias prefers a restic.exe on PATH over its own download
 ```
 
-`scoop update tamias` upgrades it; scheduled jobs import Tamias by name, so they use the new version from their next run. Use either Scoop or `Invoke-Build Install`, not both: with two copies on `PSModulePath`, `Import-Module Tamias` loads the highest version.
+`scoop update tamias` upgrades it; scheduled jobs import Tamias by name, so they use the new version from their next run. Use either Scoop or `Invoke-Build Install`, not both: with two copies on `PSModulePath`, `Import-Module Tamias` loads the highest version. To switch from a source install to Scoop, run `Invoke-Build Uninstall` in your clone first.
 
 ### Option D: Winget Package Manager (Planned)
 
@@ -421,7 +423,7 @@ Set-Location Tamias
 Invoke-Build -File .\tamias.build.ps1
 ```
 
-The default task runs PSScriptAnalyzer over `src/` and `tools/`, then the Pester unit (`tests/Unit`) and integration (`tests/Integration`) suites; results are written to `output/TestResults.xml` in NUnit XML format. `Invoke-Build Stage` packages the module into `output/Tamias`, and `Invoke-Build Install` installs it for the current user. See [CONTRIBUTING.md](CONTRIBUTING.md) for coding standards, test guidelines and the release process.
+The default task runs PSScriptAnalyzer over `src/` and `tools/`, then the Pester unit (`tests/Unit`) and integration (`tests/Integration`) suites; results are written to `output/TestResults.xml` in NUnit XML format. `Invoke-Build Stage` packages the module into `output/Tamias`, `Invoke-Build Install` installs it for the current user, and `Invoke-Build Uninstall` removes that installation. See [CONTRIBUTING.md](CONTRIBUTING.md) for coding standards, test guidelines and the release process.
 
 ## License & Author
 

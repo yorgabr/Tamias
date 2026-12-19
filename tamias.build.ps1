@@ -88,18 +88,21 @@ task Package Stage, {
     Write-Host "[Build] SHA256 $hash" -ForegroundColor Green
 }
 
-task Install Stage, {
-    Write-Host "[Build] Installing Tamias for the current user..." -ForegroundColor Yellow
-    # Windows PowerShell 5.1 derives its CurrentUser module path from the Documents folder,
-    # including when it is redirected (e.g. to OneDrive). The order of $env:PSModulePath is not
-    # a contract - profiles, Scoop or other tools may put another entry first.
+# Windows PowerShell 5.1 derives its CurrentUser module path from the Documents folder,
+# including when it is redirected (e.g. to OneDrive). The order of $env:PSModulePath is not a
+# contract - profiles, Scoop or other tools may put another entry first.
+function Get-TamiasUserInstallPath {
     $documentsPath = [Environment]::GetFolderPath('MyDocuments')
     if ([string]::IsNullOrWhiteSpace($documentsPath)) {
         throw 'Could not resolve the current user Documents folder.'
     }
-    $userModulePath = Join-Path -Path $documentsPath -ChildPath 'WindowsPowerShell\Modules'
+    return (Join-Path -Path $documentsPath -ChildPath 'WindowsPowerShell\Modules\Tamias')
+}
 
-    $installPath = Join-Path -Path $userModulePath -ChildPath 'Tamias'
+task Install Stage, {
+    Write-Host "[Build] Installing Tamias for the current user..." -ForegroundColor Yellow
+    $installPath = Get-TamiasUserInstallPath
+    $userModulePath = Split-Path -Parent $installPath
     $stagedModulePath = Join-Path -Path $BuildRoot -ChildPath 'output/Tamias'
 
     if (Test-Path -Path $installPath) {
@@ -108,4 +111,36 @@ task Install Stage, {
     $null = New-Item -Path $userModulePath -ItemType Directory -Force
     Copy-Item -Path $stagedModulePath -Destination $userModulePath -Recurse -Force
     Write-Host "[Build] Tamias installed to $installPath" -ForegroundColor Green
+}
+
+task Uninstall {
+    # Removes only what 'Install' put in place: the module folder. Credentials, job scripts,
+    # logs and the downloaded restic under %LOCALAPPDATA%\Tamias are user data and are kept,
+    # and so is any other copy (e.g. 'scoop install tamias'), which Scoop manages itself.
+    $installPath = Get-TamiasUserInstallPath
+    if (-not (Test-Path -LiteralPath $installPath -PathType Container)) {
+        Write-Host "[Build] Tamias is not installed at $installPath; nothing to remove." -ForegroundColor Yellow
+        return
+    }
+    # Never delete a folder that is not a Tamias module, whatever ended up at that path
+    if (-not (Test-Path -LiteralPath (Join-Path -Path $installPath -ChildPath 'Tamias.psd1') -PathType Leaf)) {
+        throw "'$installPath' does not contain Tamias.psd1; refusing to delete it."
+    }
+
+    Write-Host "[Build] Uninstalling Tamias from $installPath..." -ForegroundColor Yellow
+    # Unload it from this session first, so nothing keeps running from the deleted files
+    Get-Module -Name Tamias | Where-Object { $_.ModuleBase -eq $installPath } | Remove-Module -Force
+    Remove-Item -LiteralPath $installPath -Recurse -Force
+    Write-Host "[Build] Tamias removed from $installPath" -ForegroundColor Green
+
+    $remaining = @(Get-Module -ListAvailable -Name Tamias | Where-Object { $_.ModuleBase -ne $installPath })
+    foreach ($copy in $remaining) {
+        Write-Host "[Build] Another copy stays installed: Tamias $($copy.Version) at $($copy.ModuleBase)" -ForegroundColor Cyan
+    }
+
+    # Scheduled jobs import Tamias by name: with no copy left, every run would fail
+    $jobs = @(Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'Tamias - *' })
+    if ($jobs.Count -gt 0 -and $remaining.Count -eq 0) {
+        Write-Warning ("[Build] {0} scheduled Tamias job(s) will now fail, since no Tamias is left to import: {1}. Remove them with 'tamias unschedule -JobName <name>' before uninstalling, or install Tamias again." -f $jobs.Count, (($jobs | ForEach-Object { $_.TaskName }) -join ', '))
+    }
 }
