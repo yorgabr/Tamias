@@ -98,6 +98,10 @@ function Get-TamiasLogDirectory {
     .PARAMETER PruneAfterBackup
     Also run gfs-prune (with -Force) after a successful backup.
 
+    .PARAMETER RestoreTest
+    Run restore-test on the new snapshot after each backup that saved one, before the prune;
+    a failed test fails the run.
+
     .PARAMETER KeepDaily
     GFS daily retention used with -PruneAfterBackup.
 
@@ -146,6 +150,9 @@ function New-TamiasJobScript {
         [switch]$PruneAfterBackup,
 
         [Parameter(Mandatory = $false)]
+        [switch]$RestoreTest,
+
+        [Parameter(Mandatory = $false)]
         [int]$KeepDaily = 7,
 
         [Parameter(Mandatory = $false)]
@@ -183,6 +190,21 @@ function New-TamiasJobScript {
         $excludeArgument = ' -Exclude @(' + (($Exclude | ForEach-Object { ConvertTo-PowerShellLiteral -Value $_ }) -join ', ') + ')'
     }
 
+    # Before the prune: prove the new snapshot restores before older ones are deleted. With
+    # -JobName, restore-test picks this job's newest snapshot: the one just saved.
+    $restoreTestBlock = ''
+    if ($RestoreTest) {
+        $restoreTestBlock = @"
+
+    if (-not `$failed) {
+        `$restoreTest = Invoke-Tamias -Action restore-test -JobName '$JobName'
+        if (`$null -eq `$restoreTest -or -not `$restoreTest.Passed) {
+            `$failed = `$true
+        }
+    }
+"@
+    }
+
     $pruneBlock = ''
     if ($PruneAfterBackup) {
         # Unattended runs cannot answer the prune confirmation, hence -Force
@@ -218,7 +240,7 @@ try {
     } elseif ($backup.Incomplete) {
         $incomplete = $true
     }
-__PRUNE__
+__RESTORETEST____PRUNE__
 }
 catch {
     $failed = $true
@@ -256,6 +278,7 @@ exit 0
         'EXCLUDE'      = $excludeArgument
         'PASSWORDFILE' = $passwordFileLiteral
         'TIMEOUT'      = $timeoutArgument
+        'RESTORETEST'  = $restoreTestBlock
         'PRUNE'        = $pruneBlock
     }
     $content = [regex]::Replace($template, '__([A-Z]+)__', {
@@ -482,7 +505,7 @@ function Get-TamiasScheduledJob {
 
     .OUTPUTS
     Tamias.JobDefinition: Name, Repository, PasswordFile, Source, Exclude, TimeoutSeconds,
-    Prune, KeepDaily, KeepWeekly, KeepMonthly, KeepYearly, ScriptPath.
+    Prune, RestoreTest, KeepDaily, KeepWeekly, KeepMonthly, KeepYearly, ScriptPath.
 #>
 function Get-TamiasJobDefinition {
     [CmdletBinding()]
@@ -554,6 +577,7 @@ function Get-TamiasJobDefinition {
         Exclude        = [string[]]@($backup['Exclude'] | Where-Object { $_ })
         TimeoutSeconds = if ($backup['TimeoutSeconds']) { [int]$backup['TimeoutSeconds'] } else { 0 }
         Prune          = [bool]$prune
+        RestoreTest    = [bool]$calls['restore-test']
         KeepDaily      = if ($prune) { [int]$prune['KeepDaily'] } else { $null }
         KeepWeekly     = if ($prune) { [int]$prune['KeepWeekly'] } else { $null }
         KeepMonthly    = if ($prune) { [int]$prune['KeepMonthly'] } else { $null }

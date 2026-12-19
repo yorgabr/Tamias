@@ -32,7 +32,9 @@ function Get-TamiasVersion {
 
     .PARAMETER Action
     The operational command: init, backup, verify, restore, gfs-prune, snapshots, ls,
-    cred-save, cred-test, cred-rotate, cred-remove, schedule, unschedule, schedules.
+    cred-save, cred-test, cred-rotate, cred-remove, schedule, unschedule, schedules,
+    restore-test. 'restore-test' restores a random sample of a snapshot's files to a scratch
+    folder, verifies them and deletes them again, returning a Tamias.RestoreTest object.
     'snapshots' returns Tamias.Snapshot objects, 'ls' returns Tamias.SnapshotEntry objects and
     'schedules' returns Tamias.ScheduledJob objects; the other repository actions return the
     restic result (ExitCode, StdOut, StdErr).
@@ -110,6 +112,13 @@ function Get-TamiasVersion {
     Run the scheduled backup weekly on these days (schedule only), e.g. 'Monday','Thursday';
     when omitted, it runs daily.
 
+    .PARAMETER SampleSize
+    How many random files restore-test restores and verifies (default 5, files up to 64 MiB).
+
+    .PARAMETER RestoreTest
+    Make the scheduled job also run restore-test (default sample) after each backup that saved
+    a snapshot, before any prune (schedule only). A failed test fails the run.
+
     .PARAMETER PruneAfterBackup
     Make the scheduled job also run gfs-prune, with the -Keep* values given to schedule, after
     each successful backup (schedule only).
@@ -157,7 +166,7 @@ function Invoke-Tamias {
     [Alias('tamias')]
     param(
         [Parameter(Position = 0, Mandatory = $true, ParameterSetName = 'ActionSet')]
-        [ValidateSet('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'ls', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove', 'schedule', 'unschedule', 'schedules')]
+        [ValidateSet('init', 'backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'ls', 'cred-save', 'cred-test', 'cred-rotate', 'cred-remove', 'schedule', 'unschedule', 'schedules', 'restore-test')]
         [string]$Action,
 
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
@@ -225,6 +234,13 @@ function Invoke-Tamias {
         [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
         [switch]$PruneAfterBackup,
 
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [switch]$RestoreTest,
+
+        [Parameter(Mandatory = $false, ParameterSetName = 'ActionSet')]
+        [ValidateRange(1, 1000)]
+        [int]$SampleSize = 5,
+
         [Parameter(Mandatory = $true, ParameterSetName = 'VersionSet')]
         [switch]$Version,
 
@@ -249,11 +265,14 @@ function Invoke-Tamias {
     if ($Exclude -and $Action -notin @('backup', 'restore', 'schedule')) {
         throw "Parameter -Exclude is only supported for the backup, restore and schedule actions (got '$Action')."
     }
-    $jobNameActions = @('schedule', 'unschedule', 'backup', 'verify', 'restore', 'snapshots', 'ls', 'gfs-prune')
+    $jobNameActions = @('schedule', 'unschedule', 'backup', 'verify', 'restore', 'snapshots', 'ls', 'gfs-prune', 'restore-test')
     if ($PSBoundParameters.ContainsKey('JobName') -and $Action -notin $jobNameActions) {
         throw "Parameter -JobName is only supported for the $($jobNameActions -join ', ') actions (got '$Action')."
     }
-    foreach ($scheduleParameter in @('At', 'DaysOfWeek', 'PruneAfterBackup')) {
+    if ($PSBoundParameters.ContainsKey('SampleSize') -and $Action -ne 'restore-test') {
+        throw "Parameter -SampleSize is only supported for the restore-test action (got '$Action')."
+    }
+    foreach ($scheduleParameter in @('At', 'DaysOfWeek', 'PruneAfterBackup', 'RestoreTest')) {
         if ($PSBoundParameters.ContainsKey($scheduleParameter) -and $Action -ne 'schedule') {
             throw "Parameter -$scheduleParameter is only supported for the schedule action (got '$Action')."
         }
@@ -403,6 +422,7 @@ function Invoke-Tamias {
             Exclude          = $Exclude
             PasswordFile     = $jobCredPath
             PruneAfterBackup = $PruneAfterBackup
+            RestoreTest      = $RestoreTest
             KeepDaily        = $KeepDaily
             KeepWeekly       = $KeepWeekly
             KeepMonthly      = $KeepMonthly
@@ -611,7 +631,7 @@ function Invoke-Tamias {
     # With -JobName, a restore or ls without -SnapshotId uses the newest snapshot of THAT job on
     # THIS computer: restic's own 'latest' may belong to another job or computer sharing the
     # repository. An explicit -SnapshotId (even 'latest') is used as given.
-    if ($jobDefinition -and $Action -in @('restore', 'ls') -and -not $PSBoundParameters.ContainsKey('SnapshotId')) {
+    if ($jobDefinition -and $Action -in @('restore', 'ls', 'restore-test') -and -not $PSBoundParameters.ContainsKey('SnapshotId')) {
         if ($Action -eq 'restore' -and -not $Target) { throw 'Parameter -Target is required for restore operations.' }
         $SnapshotId = Resolve-TamiasJobSnapshotId -Definition $jobDefinition -Environment $envMap -TimeoutSeconds $TimeoutSeconds
     }
@@ -701,6 +721,18 @@ function Invoke-Tamias {
                 $cliArgs += '--recursive'
             }
             $result = Invoke-ResticProcess -Arguments $cliArgs -Environment $envMap -TimeoutSeconds $TimeoutSeconds -CaptureOnly
+        }
+        'restore-test' {
+            Write-Host "[Tamias] Test-restoring $SampleSize random file(s) of snapshot '$SnapshotId'..." -ForegroundColor Cyan
+            $testResult = Invoke-TamiasRestoreTest -SnapshotId $SnapshotId -Environment $envMap -TimeoutSeconds $TimeoutSeconds -SampleSize $SampleSize
+            if ($testResult.Passed) {
+                Write-Host ("[Tamias] Restore test passed: {0} file(s), {1}, from snapshot {2}; {3} also matched their unchanged source." -f `
+                        $testResult.FilesTested, (Format-TamiasByteSize -Bytes ([double]$testResult.BytesTested)), $testResult.SnapshotId, $testResult.ComparedWithSource) -ForegroundColor Green
+            } else {
+                Write-Error "[Tamias] Restore test of snapshot $($testResult.SnapshotId) failed: $($testResult.Failures -join '; ')."
+            }
+            # Not a restic result: skip the ExitCode handling below
+            return $testResult
         }
         default {
             throw "[Tamias] Action '$Action' is recognized but has no implementation."

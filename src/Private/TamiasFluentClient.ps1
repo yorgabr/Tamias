@@ -10,7 +10,7 @@
     for confirmation like the CLI does, unless WithForce() was called - required for
     unattended use. WithTimeout() and WithRetention() set defaults that every later step
     (including Schedule) uses. WithJob() points Backup, Verify, Restore, GfsPrune, Snapshots
-    and Ls at a scheduled job instead of WithRepository()/WithPasswordFile().
+    and Ls (and TestRestore) at a scheduled job instead of WithRepository()/WithPasswordFile().
 
     .OUTPUTS
     [PSCustomObject] Fluent Tamias builder instance.
@@ -373,6 +373,28 @@ function New-TamiasFluentObject {
         return $this
     }
 
+    $client | Add-Member -MemberType ScriptMethod -Name 'TestRestore' -Value {
+        param(
+            [Parameter(Mandatory = $false)][int]$SampleSize = 5,
+            # Omitted = 'latest', or with WithJob() the newest snapshot of that job on this computer
+            [Parameter(Mandatory = $false)][string]$SnapshotId
+        )
+
+        $invokeParams = @{
+            Action     = 'restore-test'
+            SampleSize = $SampleSize
+        }
+        if (-not [string]::IsNullOrWhiteSpace($SnapshotId)) { $invokeParams['SnapshotId'] = $SnapshotId }
+        if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
+        Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
+        if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
+
+        # A failed test is also reported through the error stream; the assert stops the chain
+        $this.State.LastResult = Invoke-Tamias @invokeParams -ErrorAction SilentlyContinue
+        Assert-TamiasFluentResult -Result $this.State.LastResult -Operation 'TestRestore'
+        return $this
+    }
+
     $client | Add-Member -MemberType ScriptMethod -Name 'Schedule' -Value {
         param(
             [Parameter(Mandatory = $true)][string[]]$Source,
@@ -470,6 +492,10 @@ function Assert-TamiasFluentResult {
     if ($Result.PSObject.Properties['ExitCode'] -and $Result.ExitCode -ne 0 -and -not $incomplete) {
         $detail = if ($Result.StdErr) { " restic reported: $($Result.StdErr.Trim())" } else { '' }
         throw "[Tamias] $Operation() failed with exit code $($Result.ExitCode); the remaining chained operations were not run.$detail"
+    }
+
+    if ($Result.PSObject.Properties['Passed'] -and -not $Result.Passed) {
+        throw "[Tamias] $Operation() failed: $(@($Result.Failures) -join '; ')."
     }
 
     if ($Result.PSObject.Properties['Valid'] -and -not $Result.Valid) {

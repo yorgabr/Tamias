@@ -7,7 +7,7 @@
     Returns a stateful fluent object whose methods (.WithRepository, .WithPassword,
     .WithPasswordFile, .WithForce, .WithTimeout, .WithRetention, .WithJob, .SaveCredential,
     .TestCredential, .RotateCredential, .RemoveCredential, .Init, .Backup, .Verify, .Restore,
-    .GfsPrune, .Snapshots, .Ls, .Schedule, .Unschedule, .Schedules, .Result) return the client
+    .GfsPrune, .Snapshots, .Ls, .TestRestore, .Schedule, .Unschedule, .Schedules, .Result) return the client
     instance for concise, readable pipelines without ever storing passwords in plain text.
 
     .PARAMETER Repository

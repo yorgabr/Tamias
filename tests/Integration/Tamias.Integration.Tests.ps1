@@ -373,6 +373,22 @@ Describe 'Fluent Builder Interface (New-Tamias)' {
         }
     }
 
+    It 'Runs TestRestore() against the job and stops the chain when it fails' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -ParameterFilter { $Action -eq 'restore-test' } -MockWith {
+            [PSCustomObject]@{ SnapshotId = 'abcd1234'; Passed = $true; FilesTested = 2; Failures = [string[]]@() }
+        }
+
+        $null = (New-Tamias).WithJob('Nightly').TestRestore(7)
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'restore-test' -and $JobName -eq 'Nightly' -and $SampleSize -eq 7 -and -not $PesterBoundParameters.ContainsKey('SnapshotId')
+        }
+
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -ParameterFilter { $Action -eq 'restore-test' } -MockWith {
+            [PSCustomObject]@{ SnapshotId = 'abcd1234'; Passed = $false; FilesTested = 2; Failures = [string[]]@("'C:\x' was not restored") }
+        }
+        { (New-Tamias).WithJob('Nightly').TestRestore() } | Should -Throw -ExpectedMessage "*TestRestore() failed: 'C:\x' was not restored*"
+    }
+
     It 'Keeps Init on WithRepository() even after WithJob()' {
         Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
             [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }

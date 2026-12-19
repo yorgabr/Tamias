@@ -1073,6 +1073,170 @@ Describe 'Repository actions with -JobName' {
     }
 }
 
+Describe 'Invoke-TamiasRestoreTest' {
+    BeforeEach {
+        $script:WorkRoot = Join-Path -Path $TestDrive -ChildPath ("rt-{0}" -f [Guid]::NewGuid().ToString('N'))
+        $script:RestoreExit = 0
+        $script:SkipPaths = @()
+        $script:RestoredContent = @{}
+
+        # A source file that has not changed since the "snapshot": same size and mtime
+        $script:LiveFile = Join-Path -Path $TestDrive -ChildPath ("live-{0}\same.txt" -f [Guid]::NewGuid().ToString('N'))
+        $null = New-Item -Path (Split-Path -Parent $script:LiveFile) -ItemType Directory -Force
+        [System.IO.File]::WriteAllText($script:LiveFile, 'hello')
+        (Get-Item -LiteralPath $script:LiveFile).LastWriteTimeUtc = [datetime]::SpecifyKind([datetime]'2026-01-02 03:04:05', 'Utc')
+        $script:LiveSnapshotPath = InModuleScope -ModuleName 'Tamias' -Parameters @{ P = $script:LiveFile } { param($P) ConvertTo-ResticSnapshotPattern -Pattern $P }
+
+        $script:LsOutput = @(
+            '{"struct_type":"snapshot","id":"' + ('9' * 64) + '","short_id":"99999999","paths":["C:\\Data"]}'
+            '{"struct_type":"node","name":"Data","type":"dir","path":"/C/Data","mtime":"2026-01-01T00:00:00Z"}'
+            '{"struct_type":"node","name":"a.txt","type":"file","path":"/C/NoSuchDir/a.txt","size":3,"mtime":"2026-01-01T00:00:00Z"}'
+            '{"struct_type":"node","name":"big.iso","type":"file","path":"/C/Data/big.iso","size":104857600,"mtime":"2026-01-01T00:00:00Z"}'
+            '{"struct_type":"node","name":"[a].txt","type":"file","path":"/C/Data/[a].txt","size":1,"mtime":"2026-01-01T00:00:00Z"}'
+            ('{"struct_type":"node","name":"same.txt","type":"file","path":"' + $script:LiveSnapshotPath + '","size":5,"mtime":"2026-01-02T03:04:05Z"}')
+        ) -join "`n"
+
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'ls' } -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = $script:LsOutput; StdErr = '' }
+        }
+        # Fake restore: writes each --include file under --target, the way restic lays it out
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -ParameterFilter { $Arguments[0] -eq 'restore' } -MockWith {
+            $target = $Arguments[[array]::IndexOf($Arguments, '--target') + 1]
+            for ($i = 0; $i -lt $Arguments.Count; $i++) {
+                if ($Arguments[$i] -ne '--include') { continue }
+                $snapshotPath = $Arguments[$i + 1]
+                if ($script:SkipPaths -contains $snapshotPath) { continue }
+                $out = Join-Path -Path $target -ChildPath ($snapshotPath.TrimStart('/').Replace('/', '\'))
+                $null = New-Item -Path (Split-Path -Parent $out) -ItemType Directory -Force
+                $content = if ($script:RestoredContent.ContainsKey($snapshotPath)) { $script:RestoredContent[$snapshotPath] } elseif ($snapshotPath -eq $script:LiveSnapshotPath) { 'hello' } else { 'abc' }
+                [System.IO.File]::WriteAllText($out, $content)
+            }
+            [PSCustomObject]@{ ExitCode = $script:RestoreExit; StdOut = ''; StdErr = '' }
+        }
+    }
+
+    It 'Restores an eligible sample with --verify from the pinned snapshot, checks it and cleans up' {
+        $result = InModuleScope -ModuleName 'Tamias' -Parameters @{ Root = $script:WorkRoot } {
+            param($Root)
+            Invoke-TamiasRestoreTest -SnapshotId 'latest' -Environment @{ RESTIC_REPOSITORY = 'D:\Repo' } -SampleSize 10 -WorkRoot $Root
+        }
+
+        $result.PSObject.TypeNames | Should -Contain 'Tamias.RestoreTest'
+        $result.Passed | Should -BeTrue
+        $result.SnapshotId | Should -Be '99999999'
+        # Only a.txt and same.txt qualify: the folder, the 100 MiB file and the glob name never do
+        $result.FilesTested | Should -Be 2
+        $result.BytesTested | Should -Be 8
+        $result.ComparedWithSource | Should -Be 1
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -Times 1 -Exactly -ParameterFilter {
+            $line = $Arguments -join ' '
+            $Arguments[0] -eq 'restore' -and $Arguments[1] -eq ('9' * 64) -and $Arguments -contains '--verify' -and
+            $line -notmatch 'big\.iso' -and $line -notmatch '\[a\]'
+        }
+        # Restored copies of the user's files never stay behind
+        @(Get-ChildItem -LiteralPath $script:WorkRoot -Force).Count | Should -Be 0
+    }
+
+    It 'Fails a file whose restored copy differs from its unchanged source' {
+        $script:RestoredContent[$script:LiveSnapshotPath] = 'HELLO'
+        $result = InModuleScope -ModuleName 'Tamias' -Parameters @{ Root = $script:WorkRoot } {
+            param($Root)
+            Invoke-TamiasRestoreTest -SnapshotId 'latest' -Environment @{} -SampleSize 10 -WorkRoot $Root
+        }
+
+        $result.Passed | Should -BeFalse
+        ($result.Failures -join ' ') | Should -Match 'differs from its unchanged source'
+    }
+
+    It 'Fails a file that was not restored, or restored with the wrong size' {
+        $script:SkipPaths = @('/C/NoSuchDir/a.txt')
+        $script:RestoredContent[$script:LiveSnapshotPath] = 'hi'
+        $result = InModuleScope -ModuleName 'Tamias' -Parameters @{ Root = $script:WorkRoot } {
+            param($Root)
+            Invoke-TamiasRestoreTest -SnapshotId 'latest' -Environment @{} -SampleSize 10 -WorkRoot $Root
+        }
+
+        $result.Passed | Should -BeFalse
+        ($result.Failures -join ' ') | Should -Match 'was not restored'
+        ($result.Failures -join ' ') | Should -Match 'came back with 2 bytes instead of 5'
+    }
+
+    It 'Fails when restic restore --verify fails' {
+        $script:RestoreExit = 1
+        $result = InModuleScope -ModuleName 'Tamias' -Parameters @{ Root = $script:WorkRoot } {
+            param($Root)
+            Invoke-TamiasRestoreTest -SnapshotId 'latest' -Environment @{} -WorkRoot $Root
+        }
+
+        $result.Passed | Should -BeFalse
+        ($result.Failures -join ' ') | Should -Match 'exit code 1'
+    }
+
+    It 'Refuses a snapshot with nothing it could test' {
+        $script:LsOutput = '{"struct_type":"node","name":"Data","type":"dir","path":"/C/Data","mtime":"2026-01-01T00:00:00Z"}'
+        {
+            InModuleScope -ModuleName 'Tamias' -Parameters @{ Root = $script:WorkRoot } {
+                param($Root)
+                Invoke-TamiasRestoreTest -SnapshotId 'latest' -Environment @{} -WorkRoot $Root
+            }
+        } | Should -Throw -ExpectedMessage '*no file of at most*'
+    }
+}
+
+Describe 'restore-test action' {
+    BeforeEach {
+        $script:TestPassed = $true
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-TamiasRestoreTest' -MockWith {
+            [PSCustomObject]@{
+                PSTypeName = 'Tamias.RestoreTest'; SnapshotId = 'abcd1234'; Passed = $script:TestPassed; FilesTested = 3
+                BytesTested = 30; ComparedWithSource = 1; Failures = [string[]]@(if (-not $script:TestPassed) { "'C:\x' was not restored" }); Files = @()
+            }
+        }
+    }
+
+    It 'Tests the requested sample of the given repository' {
+        $secure = New-TestSecureString -PlainText 'Pass'
+        $result = Invoke-Tamias -Action 'restore-test' -Repository 'D:\Repo' -Password $secure -SampleSize 3 6>$null
+
+        $result.Passed | Should -BeTrue
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-TamiasRestoreTest' -Times 1 -Exactly -ParameterFilter {
+            $SnapshotId -eq 'latest' -and $SampleSize -eq 3 -and $Environment['RESTIC_REPOSITORY'] -eq 'D:\Repo'
+        }
+    }
+
+    It 'Reports a failed test through the error stream and still returns the details' {
+        $script:TestPassed = $false
+        $secure = New-TestSecureString -PlainText 'Pass'
+        $result = Invoke-Tamias -Action 'restore-test' -Repository 'D:\Repo' -Password $secure -ErrorAction SilentlyContinue -ErrorVariable capturedError 6>$null
+
+        $result.Passed | Should -BeFalse
+        $capturedError[0].Exception.Message | Should -Match 'Restore test of snapshot abcd1234 failed'
+    }
+
+    It 'Rejects -SampleSize and -RestoreTest on actions they do not belong to' {
+        { Invoke-Tamias -Action 'backup' -Repository 'D:\Repo' -Source 'C:\Data' -SampleSize 3 } | Should -Throw -ExpectedMessage '*-SampleSize is only supported*'
+        { Invoke-Tamias -Action 'backup' -Repository 'D:\Repo' -Source 'C:\Data' -RestoreTest } | Should -Throw -ExpectedMessage '*-RestoreTest is only supported*'
+    }
+
+    It 'Adds the restore test to a job script, before the prune, and reads it back' {
+        $jobDir = Join-Path -Path $TestDrive -ChildPath ("jobs-{0}" -f [Guid]::NewGuid().ToString('N'))
+        $definition = InModuleScope -ModuleName 'Tamias' -Parameters @{ Dir = $jobDir } {
+            param($Dir)
+            $null = New-TamiasJobScript -JobName 'Nightly' -Repository 'D:\Repo' -Source 'C:\Data' -PasswordFile 'C:\c.xml' -RestoreTest -PruneAfterBackup -JobDirectory $Dir
+            Get-TamiasJobDefinition -JobName 'Nightly' -JobDirectory $Dir
+        }
+
+        $content = [System.IO.File]::ReadAllText((Join-Path -Path $jobDir -ChildPath 'Nightly.ps1'))
+        $parseErrors = $null
+        $null = [System.Management.Automation.Language.Parser]::ParseInput($content, [ref]$null, [ref]$parseErrors)
+        $parseErrors | Should -BeNullOrEmpty
+        $content | Should -Match ([regex]::Escape("-Action restore-test -JobName 'Nightly'"))
+        $content.IndexOf('restore-test') | Should -BeLessThan $content.IndexOf('gfs-prune')
+        $definition.RestoreTest | Should -BeTrue
+        $definition.Prune | Should -BeTrue
+    }
+}
+
 Describe 'Scheduled job management' {
     BeforeEach {
         # Everything per-user (credential, job scripts, logs) lands in TestDrive

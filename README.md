@@ -192,6 +192,7 @@ The downloaded archive is verified with SHA256 before extraction. This keeps the
 - **Secure Credential Handling:** Accepts `SecureString` input and machine/user-bound DPAPI credential files, with a `cred-*` lifecycle (save, test, rotate, remove). Credential files are written atomically, and secrets reach Restic through environment variables rather than command-line arguments.
 - **Fluent API:** `New-Tamias` returns a chainable client that stops at the first failed, cancelled or invalid step.
 - **Live Progress:** `backup` and `restore` run Restic with `--json` and show a progress bar (`Write-Progress`) with percentage, files, bytes and time remaining, raise unreadable-file errors as warnings the moment they happen, and finish with a one-line summary (snapshot ID, new/changed files, data added). The raw JSON lines remain available in the returned object's `StdOut`.
+- **Restore Tests:** `restore-test` restores and verifies a random sample of a snapshot, compares unchanged files with their sources and cleans up after itself; scheduled jobs can run it after every backup.
 - **Incomplete Is Not Failed:** when restic saves the snapshot but cannot read some files (exit code 3), `backup` warns and returns the result with `Incomplete = $true` and the `SnapshotId` instead of reporting an error; fluent chains and scheduled jobs (`LastTaskResult` 2) carry on.
 - **Interruptible, Never Orphaned:** Long runs have no time limit unless `-TimeoutSeconds` is given, and Ctrl+C or a timeout stops restic instead of leaving it running in the background. Restic never waits for console input: a missing password fails immediately instead of hanging.
 - **Scheduled Backups without Admin:** `tamias schedule` registers a per-user Task Scheduler job (backup, optional GFS prune, per-run logs) after checking the credential, installation and execution policy it will depend on; `schedules` and `unschedule` manage it.
@@ -339,9 +340,28 @@ tamias snapshots -JobName "Nightly"            # only this job's snapshots, take
 tamias ls -JobName "Nightly" -Path "C:\Users\Public\Documents"
 tamias restore -JobName "Nightly" -Target "D:\Restored" -Include "C:\Users\Public\Documents\report.docx"
 tamias backup -JobName "Nightly"               # run the job's backup now
+tamias restore-test -JobName "Nightly"         # prove the newest snapshot restores (see below)
 ```
 
 With `-JobName`, the repository and credential file come from the job's script (so `-Repository` and `-PasswordFile` are refused), and so do the job's sources, excludes, timeout and retention, unless you pass them. `restore` and `ls` without `-SnapshotId` use the newest snapshot **of that job on this computer** - restic's own `latest` would be the newest snapshot of anything in the repository, which may belong to another job or computer sharing it. Pass `-SnapshotId latest` to get restic's meaning instead. The job script is only parsed, never run, to read these settings.
+
+#### Prove that restores work
+
+`restic check` proves the repository is consistent; only a restore proves your files come back. `restore-test` restores a random sample of a snapshot's files (`-SampleSize`, default 5, files up to 64 MiB) into a scratch folder under `%LOCALAPPDATA%\Tamias\restore-test`, then:
+
+- runs the restore with `restic restore --verify`, which reads every restored file again and checks its content against the repository;
+- checks that each file came back with the size the snapshot records;
+- compares a file byte for byte with its source when the source is still unchanged (same size and modification time) - a check that does not rely on restic at all;
+- deletes the scratch folder, since it holds copies of your files.
+
+It returns a `Tamias.RestoreTest` object (`Passed`, `FilesTested`, `BytesTested`, `ComparedWithSource`, `Failures`, `Files`) and reports a failure through the error stream.
+
+```powershell
+tamias restore-test -Repository "D:\Backups\CorporateRepo" -SampleSize 20
+tamias schedule -JobName "Nightly" -Repository "D:\Backups\CorporateRepo" -Source "C:\Data" -At "21:00" -RestoreTest -PruneAfterBackup
+```
+
+With `-RestoreTest`, the scheduled job tests the snapshot it has just saved, **before** any prune deletes older ones, and a failed test fails the run (`LastTaskResult` 1). In the fluent API: `(New-Tamias).WithJob('Nightly').TestRestore().Result()`.
 
 `schedule` writes a small job script to `%LOCALAPPDATA%\Tamias\jobs\<JobName>.ps1` and registers the Task Scheduler task `Tamias - <JobName>` to run it with Windows PowerShell 5.1. Each run is recorded with `Start-Transcript` in `%LOCALAPPDATA%\Tamias\logs\<JobName>\` (the 30 most recent logs are kept), and the run's exit code shows up in `tamias schedules` as `LastTaskResult`: `0` success, `1` failure, `2` snapshot saved but incomplete because some files could not be read (typically files another program keeps open), `267011` not run yet. Jobs scheduled before this distinction existed report an incomplete snapshot as `1` until you run `schedule` for them again. Running `schedule` again with the same `-JobName` replaces the job, after confirmation.
 
