@@ -6,6 +6,11 @@
     Exercises end-to-end flows across components (CLI credential lifecycle, fluent chains) and
     the real child-process path. Restic, the network and real repositories stay mocked or
     simulated; filesystem effects stay inside $TestDrive.
+
+    "Integration" here means real Windows mechanisms instead of mocks: real DPAPI encryption
+    of credential files, real file replacement, and real child processes (cmd.exe standing in
+    for restic) to prove that output capture, closed stdin, timeouts and live line delivery
+    work the way Invoke-ResticProcess relies on.
 #>
 
 BeforeAll {
@@ -19,6 +24,8 @@ BeforeAll {
     }
 }
 
+# Credential files are really encrypted with DPAPI and written to TestDrive; only restic is
+# mocked (for cred-rotate's 'key passwd').
 Describe 'DPAPI Credential Lifecycle (CLI)' {
     It 'Saves, validates, and removes a DPAPI credential file via CLI actions' {
         $credPath = Join-Path -Path $TestDrive -ChildPath 'sub\tamias-test.cred.xml'
@@ -189,6 +196,8 @@ Describe 'DPAPI Credential Lifecycle (CLI)' {
     }
 }
 
+# The fluent API on top of the real Invoke-Tamias: what each step forwards, and that a failed
+# step stops the chain.
 Describe 'Fluent Builder Interface (New-Tamias)' {
     It 'Chains DPAPI credential management and backup operations seamlessly' {
         Mock -ModuleName 'Tamias' -CommandName 'Invoke-ResticProcess' -MockWith {
@@ -497,6 +506,8 @@ Describe 'Fluent Builder Interface (New-Tamias)' {
     }
 }
 
+# cmd.exe plays restic here, so the process plumbing is exercised for real. Skipped where
+# there is no cmd.exe (non-Windows).
 Describe 'Invoke-ResticProcess against a real child process' -Skip:([System.Environment]::OSVersion.Platform -ne 'Win32NT') {
     # Deliberately NOT mocking the process layer: every other test mocks Invoke-ResticProcess,
     # which is how a .NET Core-only API (ProcessStartInfo.ArgumentList) once shipped unnoticed.

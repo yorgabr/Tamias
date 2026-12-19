@@ -1,6 +1,19 @@
 ﻿<#
     .SYNOPSIS
     Unit testing specification suite for Tamias using Pester 5+.
+
+    .DESCRIPTION
+    Pester in a nutshell, for reading these tests:
+      - Describe / Context group tests; It is one test; BeforeAll / BeforeEach run setup code.
+      - Mock -ModuleName 'Tamias' -CommandName X replaces command X, but only for calls made
+        from INSIDE the module, so a test can control what restic or Windows "answers".
+      - Should -Invoke checks afterwards how a mock was called (-Times, -ParameterFilter).
+      - InModuleScope runs a block inside the module, where the private helpers are visible.
+      - TestDrive is a temporary folder Pester creates per test file and deletes afterwards;
+        tests redirect %LOCALAPPDATA% into it so nothing real is ever touched.
+      - -TestCases runs the same It once per hashtable, each passed in as parameters.
+    Unit tests mock every external effect (restic, Task Scheduler, the network); real child
+    processes and real DPAPI files are covered by tests\Integration.
 #>
 
 BeforeAll {
@@ -15,6 +28,9 @@ BeforeAll {
     }
 }
 
+# Invoke-Tamias as a user sees it: parameter validation, credential resolution, the restic
+# arguments each action builds and how failures are reported. restic itself is mocked
+# (Invoke-ResticProcess), so these tests check what Tamias ASKS restic to do.
 Describe 'Tamias Module Core Test Suite' {
 
     Context 'Version Verification' {
@@ -424,6 +440,7 @@ Describe 'Tamias Module Core Test Suite' {
     }
 }
 
+# The one place a SecureString becomes plain text (for restic's environment).
 Describe 'ConvertFrom-SecureStringToPlain' {
     It 'Round-trips a SecureString back to its original plain-text value' {
         $secure = ConvertTo-SecureString -String 'RoundTripMe' -AsPlainText -Force
@@ -434,6 +451,7 @@ Describe 'ConvertFrom-SecureStringToPlain' {
     }
 }
 
+# Command-line quoting: each case is a value restic must receive back exactly as written.
 Describe 'ConvertTo-Win32Argument' {
     # Expected values follow the CommandLineToArgvW rules restic (Go) uses to split its command line
     It 'Quotes <Raw> as <Expected>' -TestCases @(
@@ -454,6 +472,8 @@ Describe 'ConvertTo-Win32Argument' {
     }
 }
 
+# Finding or downloading restic. No real download happens: WebClient and the hash check are
+# mocked, and %LOCALAPPDATA% points into TestDrive so the real per-user install is never touched.
 Describe 'Get-ResticBinary' {
     BeforeEach {
         # Redirect %LOCALAPPDATA% into TestDrive so no test ever touches the real per-user
@@ -557,6 +577,7 @@ Describe 'Get-ResticBinary' {
     }
 }
 
+# Clean-up of plain-text password files left behind by an interrupted cred-rotate.
 Describe 'Remove-StaleTamiasSecretTempFile' {
     BeforeEach {
         $script:SecretDir = Join-Path -Path $TestDrive -ChildPath ("secrets-{0}" -f [Guid]::NewGuid().ToString('N'))
@@ -594,6 +615,7 @@ Describe 'Remove-StaleTamiasSecretTempFile' {
     }
 }
 
+# Human-readable sizes; the patterns accept ',' or '.' because the output follows the culture.
 Describe 'Format-TamiasByteSize' {
     # The decimal separator follows the current culture (e.g. '1,5' under pt-BR)
     It 'Formats <Bytes> bytes as <Pattern>' -TestCases @(
@@ -609,6 +631,7 @@ Describe 'Format-TamiasByteSize' {
     }
 }
 
+# Rendering restic's --json lines: progress bar, warnings and the one-line summary.
 Describe 'Write-TamiasResticJsonLine' {
     BeforeEach {
         Mock -ModuleName 'Tamias' -CommandName 'Write-Progress' -MockWith { }
@@ -691,6 +714,7 @@ Describe 'Write-TamiasResticJsonLine' {
     }
 }
 
+# Windows paths -> restic's snapshot form ('/C/...'), used by restore filters and ls.
 Describe 'ConvertTo-ResticSnapshotPattern' {
     # restic stores 'C:\Users\x' as '/C/Users/x' inside snapshots; restore filters must use that form
     It 'Converts <Pattern> to <Expected>' -TestCases @(
@@ -711,6 +735,7 @@ Describe 'ConvertTo-ResticSnapshotPattern' {
     }
 }
 
+# The reverse conversion, and the round trip that lets an ls Path feed restore -Include.
 Describe 'ConvertFrom-ResticSnapshotPath' {
     It 'Converts <SnapshotPath> to <Expected>' -TestCases @(
         @{ SnapshotPath = '/C/Users/Public/report.docx'; Expected = 'C:\Users\Public\report.docx' }
@@ -733,6 +758,7 @@ Describe 'ConvertFrom-ResticSnapshotPath' {
     }
 }
 
+# Finding the summary that proves a backup saved a snapshot (incomplete vs failed).
 Describe 'Get-ResticBackupSummary' {
     It 'Finds the summary among status lines, other JSON and plain text' {
         $stdout = "plain text`n" + '{"message_type":"status","percent_done":0.5}' + "`n" + '{"message_type":"summary","snapshot_id":"abc123"}'
@@ -757,6 +783,7 @@ Describe 'Get-ResticBackupSummary' {
     }
 }
 
+# restic's nanosecond timestamps, which .NET cannot parse as they are.
 Describe 'ConvertFrom-ResticTimestamp' {
     It 'Parses nanosecond timestamps by truncating to .NET precision' {
         InModuleScope -ModuleName 'Tamias' {
@@ -776,6 +803,8 @@ Describe 'ConvertFrom-ResticTimestamp' {
     }
 }
 
+# The generated job script: it must parse, embed every value as an exact literal (no
+# injection) and use the encoding Windows PowerShell 5.1 needs.
 Describe 'New-TamiasJobScript' {
     BeforeEach {
         $script:JobDir = Join-Path -Path $TestDrive -ChildPath ("jobs-{0}" -f [Guid]::NewGuid().ToString('N'))
@@ -864,6 +893,8 @@ Describe 'New-TamiasJobScript' {
     }
 }
 
+# The task definition handed to Task Scheduler. Register-ScheduledTask is mocked, so no real
+# task is created; the task objects themselves are built by the real New-ScheduledTask* cmdlets.
 Describe 'Register-TamiasScheduledJob' {
     BeforeEach {
         Mock -ModuleName 'Tamias' -CommandName 'Register-ScheduledTask' -MockWith { [PSCustomObject]@{ TaskName = $TaskName } }
@@ -901,6 +932,7 @@ Describe 'Register-TamiasScheduledJob' {
     }
 }
 
+# Reading a job's settings back from its script - without ever running the script.
 Describe 'Get-TamiasJobDefinition' {
     BeforeEach {
         $script:JobDir = Join-Path -Path $TestDrive -ChildPath ("jobs-{0}" -f [Guid]::NewGuid().ToString('N'))
@@ -967,6 +999,7 @@ Describe 'Get-TamiasJobDefinition' {
     }
 }
 
+# Which snapshots belong to a job: same sources, same computer.
 Describe 'Select-TamiasJobSnapshot' {
     It 'Keeps only snapshots of the same sources taken on this computer, newest first' {
         $here = [System.Net.Dns]::GetHostName()
@@ -987,6 +1020,8 @@ Describe 'Select-TamiasJobSnapshot' {
     }
 }
 
+# -JobName on repository actions: settings come from the job, and 'latest' means the job's
+# newest snapshot on this computer.
 Describe 'Repository actions with -JobName' {
     BeforeEach {
         $script:Here = [System.Net.Dns]::GetHostName()
@@ -1073,6 +1108,8 @@ Describe 'Repository actions with -JobName' {
     }
 }
 
+# The restore test engine. The fake restore writes files the way restic lays them out, so the
+# checks (size, byte-for-byte comparison, clean-up) run against real files in TestDrive.
 Describe 'Invoke-TamiasRestoreTest' {
     BeforeEach {
         $script:WorkRoot = Join-Path -Path $TestDrive -ChildPath ("rt-{0}" -f [Guid]::NewGuid().ToString('N'))
@@ -1183,6 +1220,7 @@ Describe 'Invoke-TamiasRestoreTest' {
     }
 }
 
+# The restore-test action and the scheduled job's -RestoreTest option.
 Describe 'restore-test action' {
     BeforeEach {
         $script:TestPassed = $true
@@ -1237,6 +1275,7 @@ Describe 'restore-test action' {
     }
 }
 
+# Toast notifications for failed or incomplete runs (no real toast is shown).
 Describe 'Job failure notifications' {
     It 'Builds toast XML with every value escaped and a click that opens the log' {
         $xmlText = InModuleScope -ModuleName 'Tamias' {
@@ -1295,6 +1334,8 @@ Describe 'Job failure notifications' {
     }
 }
 
+# schedule / unschedule / schedules end to end, with Task Scheduler mocked. Every refusal
+# here prevents a job that would only fail later, at night, with nobody watching.
 Describe 'Scheduled job management' {
     BeforeEach {
         # Everything per-user (credential, job scripts, logs) lands in TestDrive
@@ -1472,6 +1513,7 @@ Describe 'Scheduled job management' {
     }
 }
 
+# Tab completion through TabExpansion2, the same function the console calls on Tab.
 Describe 'Tab completion' {
     BeforeEach {
         Mock -ModuleName 'Tamias' -CommandName 'Get-ScheduledTask' -MockWith {
@@ -1517,6 +1559,7 @@ Describe 'Tab completion' {
     }
 }
 
+# Unlock-and-retry after a lock conflict, with single restic runs mocked.
 Describe 'Invoke-ResticProcess lock recovery' {
     BeforeEach {
         $script:RepoEnv = @{ RESTIC_REPOSITORY = 'C:\TestRepo'; RESTIC_PASSWORD = 'secret' }
