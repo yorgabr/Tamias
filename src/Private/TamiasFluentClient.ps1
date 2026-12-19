@@ -9,7 +9,8 @@
     SaveCredential over an existing file, Unschedule, and Schedule over an existing job) ask
     for confirmation like the CLI does, unless WithForce() was called - required for
     unattended use. WithTimeout() and WithRetention() set defaults that every later step
-    (including Schedule) uses.
+    (including Schedule) uses. WithJob() points Backup, Verify, Restore, GfsPrune, Snapshots
+    and Ls at a scheduled job instead of WithRepository()/WithPasswordFile().
 
     .OUTPUTS
     [PSCustomObject] Fluent Tamias builder instance.
@@ -28,6 +29,8 @@ function New-TamiasFluentObject {
         KeepWeekly     = 4
         KeepMonthly    = 12
         KeepYearly     = 1
+        RetentionSet   = $false
+        JobName        = $null
         LastResult     = $null
     }
 
@@ -76,6 +79,18 @@ function New-TamiasFluentObject {
         return $this
     }
 
+    $client | Add-Member -MemberType ScriptMethod -Name 'WithJob' -Value {
+        param([Parameter(Mandatory = $true)][string]$Name)
+        # Backup, Verify, Restore, GfsPrune, Snapshots and Ls then take the repository and
+        # credential file from that scheduled job, like -JobName on the CLI; Init, the
+        # credential steps and Schedule keep using WithRepository()/WithPasswordFile()
+        if ([string]::IsNullOrWhiteSpace($Name)) {
+            throw '[Tamias] WithJob() needs the name of a scheduled job.'
+        }
+        $this.State.JobName = $Name
+        return $this
+    }
+
     $client | Add-Member -MemberType ScriptMethod -Name 'WithRetention' -Value {
         param(
             [Parameter(Mandatory = $true)][int]$KeepDaily,
@@ -92,6 +107,7 @@ function New-TamiasFluentObject {
         $this.State.KeepWeekly = $KeepWeekly
         $this.State.KeepMonthly = $KeepMonthly
         $this.State.KeepYearly = $KeepYearly
+        $this.State.RetentionSet = $true
         return $this
     }
 
@@ -226,18 +242,18 @@ function New-TamiasFluentObject {
 
     $client | Add-Member -MemberType ScriptMethod -Name 'Backup' -Value {
         param(
-            [Parameter(Mandatory = $true)][string[]]$Source,
+            # Optional with WithJob(): the job's sources are used
+            [Parameter(Mandatory = $false)][string[]]$Source,
             [Parameter(Mandatory = $false)][string[]]$Exclude
         )
 
         $invokeParams = @{
-            Action     = 'backup'
-            Repository = $this.State.Repository
-            Source     = $Source
+            Action = 'backup'
         }
+        if ($Source) { $invokeParams['Source'] = $Source }
         if ($Exclude) { $invokeParams['Exclude'] = $Exclude }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
-        if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
@@ -248,10 +264,9 @@ function New-TamiasFluentObject {
     $client | Add-Member -MemberType ScriptMethod -Name 'Verify' -Value {
         $invokeParams = @{
             Action     = 'verify'
-            Repository = $this.State.Repository
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
-        if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = Invoke-Tamias @invokeParams
@@ -262,7 +277,8 @@ function New-TamiasFluentObject {
     $client | Add-Member -MemberType ScriptMethod -Name 'Restore' -Value {
         param(
             [Parameter(Mandatory = $true)][string]$Target,
-            [Parameter(Mandatory = $false)][string]$SnapshotId = 'latest',
+            # Omitted = 'latest', or with WithJob() the newest snapshot of that job on this computer
+            [Parameter(Mandatory = $false)][string]$SnapshotId,
             # Sentinel default: a script method cannot tell an omitted argument from an explicit
             # $null, and an empty selection (e.g. $wanted.Path matching nothing) must reach
             # Invoke-Tamias - which refuses it - instead of silently restoring the whole snapshot
@@ -271,15 +287,14 @@ function New-TamiasFluentObject {
         )
 
         $invokeParams = @{
-            Action     = 'restore'
-            Repository = $this.State.Repository
-            Target     = $Target
-            SnapshotId = $SnapshotId
+            Action = 'restore'
+            Target = $Target
         }
+        if (-not [string]::IsNullOrWhiteSpace($SnapshotId)) { $invokeParams['SnapshotId'] = $SnapshotId }
         if (@($Include) -notcontains '::tamias-not-specified::') { $invokeParams['Include'] = $Include }
         if ($Exclude) { $invokeParams['Exclude'] = $Exclude }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
-        if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
@@ -298,15 +313,20 @@ function New-TamiasFluentObject {
         )
 
         $invokeParams = @{
-            Action      = 'gfs-prune'
-            Repository  = $this.State.Repository
-            KeepDaily   = if ($KeepDaily -ge 0) { $KeepDaily } else { $this.State.KeepDaily }
-            KeepWeekly  = if ($KeepWeekly -ge 0) { $KeepWeekly } else { $this.State.KeepWeekly }
-            KeepMonthly = if ($KeepMonthly -ge 0) { $KeepMonthly } else { $this.State.KeepMonthly }
-            KeepYearly  = if ($KeepYearly -ge 0) { $KeepYearly } else { $this.State.KeepYearly }
+            Action = 'gfs-prune'
+        }
+        # With WithJob() and no WithRetention(), values not given come from the job's retention
+        $useJobRetention = (-not [string]::IsNullOrWhiteSpace($this.State.JobName)) -and -not $this.State.RetentionSet
+        $keepGiven = @{ KeepDaily = $KeepDaily; KeepWeekly = $KeepWeekly; KeepMonthly = $KeepMonthly; KeepYearly = $KeepYearly }
+        foreach ($keepName in @($keepGiven.Keys)) {
+            if ($keepGiven[$keepName] -ge 0) {
+                $invokeParams[$keepName] = $keepGiven[$keepName]
+            } elseif (-not $useJobRetention) {
+                $invokeParams[$keepName] = $this.State.$keepName
+            }
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
-        if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
         if ($this.State.Force) { $invokeParams['Force'] = $true }
 
@@ -318,13 +338,12 @@ function New-TamiasFluentObject {
     $client | Add-Member -MemberType ScriptMethod -Name 'Snapshots' -Value {
         $invokeParams = @{
             Action      = 'snapshots'
-            Repository  = $this.State.Repository
             # Listing actions return objects, and an empty repository legitimately returns none,
             # so failure is detected through the error stream rather than Assert-TamiasFluentResult
             ErrorAction = 'Stop'
         }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
-        if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = @(Invoke-Tamias @invokeParams)
@@ -333,21 +352,21 @@ function New-TamiasFluentObject {
 
     $client | Add-Member -MemberType ScriptMethod -Name 'Ls' -Value {
         param(
-            [Parameter(Mandatory = $false)][string]$SnapshotId = 'latest',
+            # Omitted = 'latest', or with WithJob() the newest snapshot of that job on this computer
+            [Parameter(Mandatory = $false)][string]$SnapshotId,
             [Parameter(Mandatory = $false)][string]$Path,
             [Parameter(Mandatory = $false)][bool]$Recurse = $false
         )
 
         $invokeParams = @{
             Action      = 'ls'
-            Repository  = $this.State.Repository
-            SnapshotId  = $SnapshotId
             ErrorAction = 'Stop'
         }
+        if (-not [string]::IsNullOrWhiteSpace($SnapshotId)) { $invokeParams['SnapshotId'] = $SnapshotId }
         if ($Path) { $invokeParams['Path'] = $Path }
         if ($Recurse) { $invokeParams['Recurse'] = $true }
         if ($null -ne $this.State.Password) { $invokeParams['Password'] = $this.State.Password }
-        if (-not [string]::IsNullOrWhiteSpace($this.State.PasswordFile)) { $invokeParams['PasswordFile'] = $this.State.PasswordFile }
+        Set-TamiasFluentTarget -State $this.State -Parameters $invokeParams
         if ($this.State.TimeoutSeconds -gt 0) { $invokeParams['TimeoutSeconds'] = $this.State.TimeoutSeconds }
 
         $this.State.LastResult = @(Invoke-Tamias @invokeParams)
@@ -455,5 +474,39 @@ function Assert-TamiasFluentResult {
 
     if ($Result.PSObject.Properties['Valid'] -and -not $Result.Valid) {
         throw "[Tamias] $Operation() found an invalid credential file '$($Result.Path)': $($Result.Error)"
+    }
+}
+
+<#
+    .SYNOPSIS
+    Points a fluent step's Invoke-Tamias parameters at a scheduled job or at a repository.
+
+    .DESCRIPTION
+    With WithJob(), only -JobName is passed: Invoke-Tamias refuses -Repository and
+    -PasswordFile next to it. Otherwise the repository and the credential file are passed.
+
+    .PARAMETER State
+    The fluent client's State.
+
+    .PARAMETER Parameters
+    The step's Invoke-Tamias parameters, changed in place.
+#>
+function Set-TamiasFluentTarget {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [psobject]$State,
+
+        [Parameter(Mandatory = $true)]
+        [hashtable]$Parameters
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($State.JobName)) {
+        $Parameters['JobName'] = $State.JobName
+        return
+    }
+    $Parameters['Repository'] = $State.Repository
+    if (-not [string]::IsNullOrWhiteSpace($State.PasswordFile)) {
+        $Parameters['PasswordFile'] = $State.PasswordFile
     }
 }

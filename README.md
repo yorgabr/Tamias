@@ -378,6 +378,7 @@ $tamias.WithRetention(7, 4, 12, 2).WithTimeout(14400).Schedule(@('C:\Data'), '21
 - `Snapshots()` and `Ls($snapshotId, $path, $recurse)` store the listed objects; an empty result is not an error.
 - `WithTimeout($seconds)` limits every later restic run like `-TimeoutSeconds` (0 = no limit), and `WithRetention($daily, $weekly, $monthly, $yearly)` sets the policy `GfsPrune()` and `Schedule()` use; `GfsPrune()` arguments still override it.
 - `Schedule($sources, $at, $jobName, $daysOfWeek, $exclude, $pruneAfterBackup)` (everything after `$at` optional), `Unschedule($jobName)` and `Schedules()` mirror the CLI actions; a schedule needs `WithPasswordFile()`, since an in-memory password cannot be used by a scheduled job.
+- `WithJob($jobName)` points `Backup()`, `Verify()`, `Restore()`, `GfsPrune()`, `Snapshots()` and `Ls()` at a scheduled job, like `-JobName` on the CLI: `(New-Tamias).WithJob('Nightly').Restore('D:\Restored').Result()` restores the newest snapshot of that job, and `Backup()` needs no sources. `Init()`, the credential steps and `Schedule()` keep using `WithRepository()` and `WithPasswordFile()`.
 - `Result()` returns the output of the last step.
 
 ## Developer Environment & Building

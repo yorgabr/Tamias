@@ -333,6 +333,58 @@ Describe 'Fluent Builder Interface (New-Tamias)' {
         { (New-Tamias -Repository 'C:\FluentRepo').Backup(@('C:\Data')).Verify() } | Should -Throw -ExpectedMessage '*Backup() failed with exit code 3*'
     }
 
+    It 'Points job-aware steps at WithJob() and passes no repository or credential file' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $client = (New-Tamias -Repository 'C:\Ignored').WithPasswordFile('C:\ignored.cred.xml').WithJob('Nightly').WithForce($true)
+        $null = $client.Backup().Verify().Restore('D:\Restored').GfsPrune().Snapshots().Ls()
+
+        # Not $action: PowerShell variable names ignore case, so inside the filter that would be
+        # the mocked command's own -Action parameter and the comparison would always be true
+        foreach ($expectedAction in @('backup', 'verify', 'restore', 'gfs-prune', 'snapshots', 'ls')) {
+            Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+                $Action -eq $expectedAction -and $JobName -eq 'Nightly' -and
+                -not $PesterBoundParameters.ContainsKey('Repository') -and -not $PesterBoundParameters.ContainsKey('PasswordFile')
+            }
+        }
+        # Left out, so Invoke-Tamias uses the job's sources, newest job snapshot and retention
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 0 -Exactly -ParameterFilter {
+            $PesterBoundParameters.ContainsKey('Source') -or $PesterBoundParameters.ContainsKey('SnapshotId') -or $PesterBoundParameters.ContainsKey('KeepDaily')
+        }
+    }
+
+    It 'Still forwards explicit arguments and WithRetention() next to WithJob()' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $client = (New-Tamias).WithJob('Nightly').WithForce($true)
+        $null = $client.Restore('D:\Restored', 'abc1234').GfsPrune(10)
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter { $Action -eq 'restore' -and $SnapshotId -eq 'abc1234' }
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'gfs-prune' -and $KeepDaily -eq 10 -and -not $PesterBoundParameters.ContainsKey('KeepWeekly')
+        }
+
+        $null = (New-Tamias).WithJob('Nightly').WithForce($true).WithRetention(3, 2, 6, 5).GfsPrune()
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'gfs-prune' -and $KeepDaily -eq 3 -and $KeepYearly -eq 5
+        }
+    }
+
+    It 'Keeps Init on WithRepository() even after WithJob()' {
+        Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
+            [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
+        }
+
+        $null = (New-Tamias -Repository 'C:\FluentRepo').WithJob('Nightly').Init()
+        Should -Invoke -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -Times 1 -Exactly -ParameterFilter {
+            $Action -eq 'init' -and $Repository -eq 'C:\FluentRepo' -and -not $PesterBoundParameters.ContainsKey('JobName')
+        }
+        { (New-Tamias).WithJob(' ') } | Should -Throw -ExpectedMessage '*WithJob()*'
+    }
+
     It 'Forwards WithTimeout() to every repository step, and nothing without it' {
         Mock -ModuleName 'Tamias' -CommandName 'Invoke-Tamias' -MockWith {
             [PSCustomObject]@{ ExitCode = 0; StdOut = ''; StdErr = '' }
